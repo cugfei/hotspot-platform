@@ -1,0 +1,18 @@
+[Unit]
+Description=KB Embed Service (bge-small-zh local embedding)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/ceshi/testplatv1/kb_services
+Environment=HF_ENDPOINT=https://hf-mirror.com
+Environment=HF_HUB_DISABLE_PROGRESS_BARS=1
+Environment=FASTEMBED_CACHE_DIR=/tmp/fastembed_cache
+ExecStart=/home/ceshi/testplatv1/kb_services/.venv/bin/python embed_service.py
+Restart=always
+RestartSec=2
+StandardOutput=append:/home/ceshi/testplatv1/logs/kb_embed.log
+StandardError=append:/home/ceshi/testplatv1/logs/kb_embed.log
+
+[Install]
+WantedBy=default.target

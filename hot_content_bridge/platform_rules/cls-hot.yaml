@@ -1,0 +1,76 @@
+platform_id: cls-hot
+display_name: 财联社热门
+enabled: true
+
+hosts:
+  - cls.cn
+  - cailianpress.com
+
+crawl:
+  # cls.cn 是 React SPA：摘要/正文/作者信息在多个动态容器中。
+  # 按优先级列出候选 primary_target，第一个匹配上的 DOM 子树即作为正文，
+  # 之后 _is_cls_author_meta / drop_line_patterns / _JUNK_IMG_ALT 还会再清洗一遍"问AI"/"上海报业"等无用块。
+  # 注意：曾经用 `primary_target: ".detail-content, ..."` 逗号串，被 article_crawler._run_config
+  # 变成 `target_elements=[逗号串]`（单个组合选择器）。crawl4ai 会把它当成「一个选择器」而命中
+  # 包住整页（正文 + 评论区 + 相关文章 + 关联话题）的外层容器，导致正文被评论墙/相关推荐污染。
+  # 必须用 nowcoder 同款写法：target_elements 是「真正的列表」，crawl4ai 逐条匹配后才只抓正文容器。
+  # 财联社正文真实容器为 `.detail-content`（早报/详情）、`.telegraph-detail`/`.detail-brief`
+  # （电报）、`.article-content`/`.article-detail`/`.article-body`/`.post-content`（其他）。
+  # 不要放过于宽泛的 `article` / `.content`（会命中整页外层容器）。
+  css_selector: ".detail-content, .telegraph-detail, .detail-brief, .article-content, .article-detail, .article-body, .post-content"
+  target_elements:
+    - ".detail-content"
+    - ".telegraph-detail"
+    - ".detail-brief"
+    - ".article-content"
+    - ".article-detail"
+    - ".article-body"
+    - ".post-content"
+  content_filter: none
+  prefer_raw_markdown: true
+  use_target_elements: true
+  delay_before_return_html: 1.5
+  wait_until: load
+  excluded_selector_extra: >-
+    [class*='header'],[class*='nav'],[class*='footer'],[class*='sidebar'],
+    [class*='comment'],[class*='Comment'],[class*='reply'],[class*='Reply'],
+    [class*='related'],[class*='Related'],[class*='download'],[class*='recommend'],[class*='Recommend'],
+    [class*='author'],[class*='meta-info'],[class*='article-meta'],
+    [class*='ai-summary'],[class*='ai-block'],[class*='ai-bar'],
+    [class*='ask-ai'],[class*='ai-ask'],[class*='question-ai'],
+    [class*='cailianWeb'],[id*='cailianWeb'],
+    [class*='topic'],[class*='Topic'],[class*='subject'],[class*='Subject'],
+    [class*='feedback'],[class*='Feedback'],[class*='interact'],[class*='operate'],
+    [class*='share'],[class*='hot-comment'],[class*='cmt'],[class*='dialogue'],
+    [class*='news-list'],[class*='recommend-news'],[class*='about-news'],
+    .cls-meta,.author-info,.article-author,.follow-bar,
+    .summary-bar,.content-side
+
+
+
+markdown_post:
+  normalize_markdown: true
+  prepend_hot_summary: true
+  nav_labels:
+    - 电报
+    - 话题
+    - 盯盘
+    - VIP
+    - FM
+  drop_line_patterns:
+    - "版权所有"
+    - "ICP备"
+    - "互联网新闻信息服务许可证"
+    - "沪公网安备"
+    - "举报邮箱"
+    # 财联社文章头部「作者信息区」/「问AI 总结」/logo + 关注 — 整行丢弃兜底
+    # 注: "财联社" + 月 + 日 + 电(导语) 由 _should_drop_line_pattern 中的「讯（」保护，
+    #     因此 "财联社" 不进 drop_line_patterns，由 _is_cls_author_meta 专门处理
+    - "上海报业集团"
+    - "官方账号"
+    - "问AI"
+    - "问AI ·"
+    - "发布于上海"
+    - "发布于北京"
+    - "发布于广东"
+    - "发布于浙江"

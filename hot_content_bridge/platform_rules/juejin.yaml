@@ -1,0 +1,45 @@
+platform_id: juejin
+display_name: 稀土掘金
+enabled: true
+
+hosts:
+  - juejin.cn
+
+crawl:
+  primary_target: ".article-content,.markdown-body,.post-content,article,.content"
+  css_selector: ".article-content,.markdown-body,.post-content,article,.content"
+  content_filter: none
+  prefer_raw_markdown: true
+  use_target_elements: false
+  # 代码块依赖 highlight.js 异步高亮渲染，需等待网络空闲并留足时间
+  wait_until: networkidle
+  delay_before_return_html: 1.2
+  excluded_selector_extra: >-
+    header,[class*='Header'],[class*='header'],
+    footer,[class*='Footer'],[class*='footer'],
+    [class*='nav'],[class*='Nav'],[id*='nav'],
+    [class*='sidebar'],[class*='Sidebar'],[class*='aside'],[class*='Aside'],
+    [class*='comment'],[class*='Comment'],[class*='reply'],[class*='Reply'],
+    [class*='recommend'],[class*='Recommend'],[class*='related'],[class*='Related'],
+    [class*='advert'],[class*='ad-'],[class*='banner'],[class*='Banner'],
+    [class*='share'],[class*='Share'],[class*='qrcode'],[class*='QRCode'],
+    [class*='footer-info'],[class*='copyright'],[class*='Copyright']
+
+markdown_post:
+  dedupe_paragraphs: true
+  normalize_markdown: true
+  prepend_hot_summary: true
+  nav_labels:
+    - 首页
+    - 推荐
+    - 发现
+    - 掘金
+    - 稀土掘金
+    - 关于
+    - 联系
+  drop_line_patterns:
+    - "稀土掘金"
+    - "掘金"
+    - "著作权"
+    - "转载"
+    - "免责声明"

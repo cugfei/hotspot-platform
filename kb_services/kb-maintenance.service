@@ -1,0 +1,15 @@
+[Unit]
+Description=KB Maintenance (scheduled incremental import + expired cleanup)
+After=network.target kb-rag.service
+
+[Service]
+Type=simple
+WorkingDirectory=/home/ceshi/testplatv1/kb_services
+ExecStart=/home/ceshi/testplatv1/kb_services/.venv/bin/python import_to_kb.py --schedule
+Restart=always
+RestartSec=10
+StandardOutput=append:/home/ceshi/testplatv1/logs/kb_maintenance.log
+StandardError=append:/home/ceshi/testplatv1/logs/kb_maintenance.log
+
+[Install]
+WantedBy=default.target

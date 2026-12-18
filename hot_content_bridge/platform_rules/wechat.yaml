@@ -1,0 +1,29 @@
+platform_id: wechat
+display_name: 微信公众号
+enabled: true
+
+hosts:
+  - mp.weixin.qq.com
+  - weixin.qq.com
+
+crawl:
+  # 公众号文章正文容器为 #js_content；整页抓取 + 默认清洗，再由 wechat_body 钩子保真。
+  # content_filter 设为 none：保留完整正文（结束语截断由 wechat_body 处理），避免 bm25 误删居中句。
+  content_filter: none
+  use_target_elements: false
+  # 微信正文多靠图片懒加载，交给全局 _LAZY_IMAGE_FIX_JS 处理，无需额外滚动
+  wait_until: networkidle
+  delay_before_return_html: 1.0
+  excluded_selector_extra: >-
+    [class*='qr_code'],[class*='qrcode'],[class*='qr_code_pc'],[id*='qr'],
+    [class*='footer'],[class*='recommend'],[class*='related'],[class*='comment'],
+    [class*='share'],[class*='meta'],[class*='rich_media_meta'],
+    [id*='js_sg_bar'],[id*='js_tag']
+
+markdown_post:
+  # 保留完整正文：不按行丢弃，结束语截断在 wechat_body.truncate_after_ending 完成
+  dedupe_paragraphs: false
+  normalize_markdown: true
+  prepend_hot_summary: false
+  # 显式不丢弃「来源/编辑」等行（它们由结束语截断统一处理，而非逐行丢弃）
+  drop_line_patterns: []

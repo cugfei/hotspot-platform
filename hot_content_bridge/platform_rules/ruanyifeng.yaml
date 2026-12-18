@@ -1,0 +1,99 @@
+platform_id: ruanyifeng
+display_name: 阮一峰的网络日志
+enabled: true
+hosts:
+  - www.ruanyifeng.com
+  - ruanyifeng.com
+crawl:
+  # 关闭 target_elements：阮一峰页面 articleBody/article/main 互相嵌套，开启后会把
+  # 同一正文从多个容器各抓一遍导致整段重复，且 target_elements 模式会给每个块加 `)` 分隔符。
+  # 退回通用整页提取 + BM25 内容过滤，再交由 markdown_post 文本清洗去噪。
+  use_target_elements: false
+  # 中文站用 BM25(english) 会把正文乱切成 )('xxx', 这类引号/括号包裹的碎片，
+  # 改用 pruning 过滤器可得到干净的中文 markdown 正文。
+  content_filter: pruning
+  excluded_selector_extra: >-
+    [class*='sidebar'],[id*='sidebar'],[class*='side-bar'],[id*='side-bar'],
+    [class*='nav'],[id*='nav'],[role*='navigation'],
+    [class*='footer'],[id*='footer'],[class*='header'],[id*='header'],
+    [class*='breadcrumb'],[id*='breadcrumb'],[class*='menu'],[id*='menu'],
+    [class*='related'],[class*='recommend'],[class*='relate'],
+    [class*='share'],[class*='social'],[class*='follow'],[class*='sns'],
+    [class*='comment'],[id*='comment'],[class*='disqus'],
+    [class*='tag'],[class*='tags'],[class*='taxonomy'],[class*='category'],[class*='cat'],
+    [class*='pagination'],[class*='pager'],[class*='page-nav'],
+    [class*='search'],[id*='search'],[class*='searchbox'],
+    [class*='toc'],[id*='toc'],[class*='table-of-contents'],
+    [class*='author'],[id*='author'],[class*='about'],
+    form, script, style, noscript, iframe, svg
+markdown_post:
+  nav_labels:
+    - 首页
+    - 主页
+    - 档案
+    - 文章档案
+    - 文章分类
+    - 分类
+    - 分类目录
+    - 标签
+    - 标签云
+    - 标签目录
+    - 关于
+    - 关于我
+    - 关于本站
+    - 自我介绍
+    - 友链
+    - 友情链接
+    - 链接
+    - 联系
+    - 联系我
+    - 留言
+    - 留言板
+    - 订阅
+    - 订阅RSS
+    - 订阅邮件
+    - 搜索
+    - 站内搜索
+    - 最新文章
+    - 最新日志
+    - 热门文章
+    - 随机文章
+    - 猜你喜欢
+    - 相关文章
+    - 相关日志
+    - 推荐阅读
+    - 上一篇
+    - 下一篇
+    - 阅读排行
+    - RSS
+    - 公众号
+    - 扫码关注
+    - 关注我们
+    - 科技爱好者周刊
+  drop_line_patterns:
+    - 上一篇
+    - 下一篇
+    - 相关文章
+    - 相关日志
+    - 猜你喜欢
+    - 热门文章
+    - 随机文章
+    - 推荐阅读
+    - 阅读排行
+    - 转载请注明
+    - 版权声明
+    - 版权所有
+    - 免责声明
+    - 扫一扫
+    - 扫码关注
+    - 关注公众号
+    - 本文链接
+    - 永久链接
+    - 原文链接
+    - 阮一峰的网络日志
+    - SiteSearch
+    - Google
+    - 站点搜索
+  dedupe_paragraphs: true
+  normalize_markdown: true
+  prefer_raw_markdown: false

@@ -1,0 +1,39 @@
+platform_id: gelonghui
+display_name: 格隆汇
+enabled: true
+
+hosts:
+  - gelonghui.com
+
+crawl:
+  primary_target: ".article-content,.statement-content,.article-body,.post-content,article,.content"
+  css_selector: ".article-content,.statement-content,.article-body,.post-content,article,.content"
+  content_filter: none
+  prefer_raw_markdown: true
+  use_target_elements: false
+  excluded_selector_extra: >-
+    header,[class*='Header'],[class*='header'],
+    footer,[class*='Footer'],[class*='footer'],
+    [class*='nav'],[class*='Nav'],[id*='nav'],
+    [class*='sidebar'],[class*='Sidebar'],[class*='aside'],[class*='Aside'],
+    [class*='comment'],[class*='Comment'],[class*='reply'],[class*='Reply'],
+    [class*='recommend'],[class*='Recommend'],[class*='related'],[class*='Related'],
+    [class*='advert'],[class*='ad-'],[class*='banner'],[class*='Banner'],
+    [class*='share'],[class*='Share'],[class*='qrcode'],[class*='QRCode'],
+    [class*='footer-info'],[class*='copyright'],[class*='Copyright']
+
+markdown_post:
+  dedupe_paragraphs: true
+  normalize_markdown: true
+  prepend_hot_summary: true
+  nav_labels:
+    - 首页
+    - 推荐
+    - 格隆汇
+    - 关于
+    - 联系
+  drop_line_patterns:
+    - "格隆汇"
+    - "免责声明"
+    - "投资建议"
+    - "风险提示"

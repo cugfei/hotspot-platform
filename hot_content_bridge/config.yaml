@@ -1,0 +1,88 @@
+# Hot content bridge — paths and article crawl tuning
+
+# 后台调度：项目启动后周期性拉取热榜并触发正文爬取（推荐用 scripts/start_platform.py）
+pipeline_daemon:
+  enabled: true
+  run_on_startup: true          # 启动后立即执行一轮（热榜 + 正文）
+  hotlist_interval_minutes: 360   # daemon 轮询间隔（分钟）— 仅触发，实际执行由 timeline.yaml 控制
+  initial_delay_seconds: 5      # 首次执行前等待（秒）
+  full_trendradar_sync: true    # true=完整 trendradar(含AI分析/筛选/推送/报告); false=仅热榜入库
+  crawl_after_hotlist: true       # 热榜完成后自动正文爬取
+  crawl_limit_per_run: 60         # 每轮正文上限，0=不限制（Playwright 开销大，务必设上限）
+
+  # --- 跨 daemon 全局互斥 ---
+  # 热榜管道与 RSS 同步最终都驱动同一个 Playwright，必须串行化，避免 CPU 叠加打满
+  run_lock_enabled: true
+  run_lock_path: "/tmp/hot_content_bridge.pipeline.lock"
+
+trendradar:
+  root: "trendRadar"
+  # 相对于 root（trendRadar 项目目录）
+  config_yaml: "config/config.yaml"
+
+article_crawl:
+  # 0 = 不截断。7 个平台每轮约 200-350 篇，全部渲染会打满 CPU，务必设上限
+  max_urls_per_run: 60
+  # 同时渲染的页面数。每篇都是无头浏览器，4 核虚机建议 1
+  concurrency: 1
+  per_domain_min_delay_s: 1.5
+  per_domain_max_delay_s: 3.5
+  request_timeout_ms: 60000
+  max_retries: 2
+  top_rank_only: 0
+  skip_domains: []
+  user_agent: ""
+  crawl_config_hash: "v5-cls-brief-fallback"
+
+  # 正文提取：bm25=按热榜标题语义选段（推荐）；pruning=密度剪枝
+  content_filter: "bm25"
+  bm25_threshold: 0.48
+  bm25_use_stemming: false
+  bm25_language: "english"
+  pruning_threshold: 0.52
+
+  word_count_threshold: 12
+  delay_before_return_html: 0.35
+  wait_until: "domcontentloaded"
+
+  remove_forms: true
+  exclude_external_links: true
+  exclude_social_media_links: true
+  exclude_external_images: false
+  markdown_ignore_links: true
+  post_strip_boilerplate: true
+
+  # 仅当页面确有 article/main 等容器时启用；无匹配会导致正文为空
+  use_target_elements: false
+
+  # true = 每轮把已成功抓取的文章全部重爬一遍（CPU 峰值主因）
+  # 保持 false：稳态只处理新增文章与失败重试。
+  # 确需强制刷新正文时临时改为 true 跑一轮，跑完改回 false。
+  recrawl_success: false
+
+  # --- 分批削峰 ---
+  crawl_batch_size: 8      # 单批在途任务上限
+  crawl_batch_pause_s: 2.0 # 批间冷却秒数，主动让出 CPU
+
+# 抓取正文后自动对当天热榜文章跑 AI 分析并暖缓存，使前端打开文章直接秒开
+analysis:
+  enabled: true        # 抓取完成后自动分析（设为 false 可关闭）
+  concurrency: 2       # 并发分析线程数（受 LLM 速率限制约束，可调小）
+
+# 微信公众号正文保真与清洗（仅对 mp.weixin.qq.com 生效，与 we-mp-rss 解耦）
+wechat_body:
+  enabled: true                  # 总开关
+  preserve_center: true         # 保留原文居中格式
+  preserve_inline_style: true   # 保留加粗/红色等行内样式（内联 HTML）
+  keep_video_link: true         # 视频：保留封面 + 原视频链接（false=仅封面）
+  emoji_max_size: 64            # 表情识别尺寸兜底阈值（px）
+  # 结束语词表合并方式：append=在内置词表上追加；override=完全替换内置词表
+  ending_keywords_mode: append
+  # 可配置结束语词（命中即从该段起截断后续内容）。示例如下，按需增删：
+  ending_keywords:
+    # - 来源
+    # - 编辑
+    # - 责任编辑
+    # - 转载请注明
+    # - 版权声明
+

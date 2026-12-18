@@ -1,0 +1,80 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --font-heading: "Noto Serif SC", "Songti SC", "SimSun", serif;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background:
+    radial-gradient(1200px 600px at 80% -10%, rgba(200, 16, 46, 0.06), transparent 60%),
+    radial-gradient(900px 500px at -10% 110%, rgba(200, 16, 46, 0.04), transparent 55%),
+    #fff8f0;
+  color: #1a0a0a;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 平台统一的衬线标题 */
+h1, h2, h3, h4, h5, h6 {
+  font-family: var(--font-heading);
+}
+
+.glass {
+  background: #ffffff;
+  border: 1px solid #e8d8d0;
+  box-shadow: 0 2px 8px rgba(200, 16, 46, 0.08);
+}
+
+.input-base {
+  width: 100%;
+  background: #ffffff;
+  border: 1px solid #e8d8d0;
+  border-radius: 10px;
+  padding: 10px 12px;
+  color: #1a0a0a;
+  outline: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.input-base:focus {
+  border-color: #c8102e;
+  box-shadow: 0 0 0 3px rgba(200, 16, 46, 0.20);
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 10px;
+  padding: 9px 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: transform 0.12s, background 0.15s, box-shadow 0.15s;
+  border: 1px solid transparent;
+}
+.btn:active {
+  transform: scale(0.97);
+}
+.btn-primary {
+  background: linear-gradient(135deg, #c8102e, #a50d24);
+  color: #fff;
+  box-shadow: 0 8px 20px rgba(200, 16, 46, 0.30);
+}
+.btn-primary:hover {
+  box-shadow: 0 10px 26px rgba(200, 16, 46, 0.42);
+}
+.btn-ghost {
+  background: #fceeec;
+  color: #6b4a47;
+  border-color: #e8d8d0;
+}
+.btn-ghost:hover {
+  background: #f6dcd8;
+}

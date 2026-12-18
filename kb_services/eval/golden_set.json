@@ -1,0 +1,135 @@
+{
+  "version": "2.0",
+  "description": "智能助手回归评测集 v2。覆盖意图路由、检索召回、归纳/列表判别三类指标。",
+  "changelog": [
+    "v2.0: 重建 retrieval 部分。v1 的判定口径为『top5 命中 must_contain 任一关键词』，",
+    "      例如查询『神舟十八号返回舱着陆地点』只要片段里出现『神舟』二字即判通过——",
+    "      这是关键词存在性检查而非答案正确性检查，指标恒为 1.0，起不到回归护栏作用。",
+    "v2.0: v1 用例基于 2024 年事件（巴黎奥运会/台风格美/神舟十八号），与库内实际语料完全不匹配。",
+    "      v2 全部改用库内真实存在的文档，判定标准升级为 Recall@5（目标文档是否进 top5）+ MRR（首位命中排名倒数）。",
+    "v2.0: 新增 negative 用例，检验『库中确实没有的内容』能否正确拒答而非强行编造。"
+  ],
+  "routing": [
+    {"q": "今天最热门的10条新闻有哪些", "expect_tool": "knowledge_search", "expect_analyze_vs_list": "list"},
+    {"q": "帮我分析一下近期AI监管热点的影响和趋势", "expect_tool": "knowledge_search", "expect_analyze_vs_list": "analyze"},
+    {"q": "最近一周财经热点按时间倒序列出来", "expect_tool": "knowledge_search", "expect_analyze_vs_list": "list"},
+    {"q": "总结这篇关于基层治理的报道的核心内容", "expect_tool": "knowledge_search", "expect_analyze_vs_list": "analyze"},
+    {"q": "微博今天的热搜榜前20", "expect_tool": "search_hotspots", "expect_analyze_vs_list": "none"},
+    {"q": "帮我写一条关于台风预警的新媒体推送稿", "expect_tool": "suggest_writing", "expect_analyze_vs_list": "none"},
+    {"q": "最近的热门关键词有哪些", "expect_tool": "get_trending_keywords", "expect_analyze_vs_list": "none"},
+    {"q": "各平台热榜条数对比统计", "expect_tool": "get_platform_stats", "expect_analyze_vs_list": "none"},
+    {"q": "微信公众号「21世纪英文报」最近的报道", "expect_tool": "knowledge_search", "expect_analyze_vs_list": "none"},
+    {"q": "最新最热的科技新闻是什么", "expect_tool": "live_fetch", "expect_analyze_vs_list": "none"},
+    {"q": "帮我梳理未来五年基层中医药服务的背景和进展", "expect_tool": "knowledge_search", "expect_analyze_vs_list": "analyze"},
+    {"q": "今日头条热榜有哪些", "expect_tool": "search_hotspots", "expect_analyze_vs_list": "none"},
+    {"q": "RSS订阅源少数派最近有哪些效率工具文章", "expect_tool": "knowledge_search", "expect_analyze_vs_list": "none"},
+    {"q": "总结半月谈近期关于民生保障的主要观点", "expect_tool": "knowledge_search", "expect_analyze_vs_list": "analyze"}
+  ],
+  "retrieval": [
+    {
+      "q": "驾校培训费为什么越来越贵，监管部门是怎么处理的",
+      "expect_title_contains": "驾校培训费",
+      "source_type": null,
+      "note": "口语化长句 + 同义表述，检验语义召回是否被关键词公式压制"
+    },
+    {
+      "q": "职称评审有哪些重大改革？满工龄能直接认定职称吗",
+      "expect_title_contains": "职称评审",
+      "source_type": null
+    },
+    {
+      "q": "高考失利的人后来发展得怎么样",
+      "expect_title_contains": "高考失意",
+      "source_type": null,
+      "note": "查询与标题用词完全不同（失利/失意、后来发展/如今怎样），纯语义匹配"
+    },
+    {
+      "q": "安徽卫视用AI技术制作的电视剧引发了什么讨论",
+      "expect_title_contains": "AI电视剧",
+      "source_type": null
+    },
+    {
+      "q": "基层中医药服务未来五年的提质升级计划",
+      "expect_title_contains": "中医药",
+      "source_type": null
+    },
+    {
+      "q": "桐城市政府违法采砂被约谈的情况",
+      "expect_title_contains": "采砂",
+      "source_type": null
+    },
+    {
+      "q": "网店批发玩具摆摊出问题能否退一赔三",
+      "expect_title_contains": "退一赔三",
+      "source_type": null
+    },
+    {
+      "q": "云南勐腊教师教育不当行为的通报",
+      "expect_title_contains": "勐腊",
+      "source_type": null
+    },
+    {
+      "q": "Meta 发布的开源本地 AI 智能体大模型",
+      "expect_title_contains": "Muse Glimmer",
+      "source_type": "rss",
+      "note": "RSS 源时效性用例，验证当日数据可被召回"
+    },
+    {
+      "q": "怎么调整跑步姿势才不会跑两步就喘",
+      "expect_title_contains": "跑步姿势",
+      "source_type": "rss"
+    },
+    {
+      "q": "vivo TWS 5 Pro 降噪耳机的使用体验如何",
+      "expect_title_contains": "TWS 5 Pro",
+      "source_type": "rss"
+    },
+    {
+      "q": "旧手机不拆机怎么实现直接供电改造",
+      "expect_title_contains": "直供电",
+      "source_type": "rss"
+    },
+    {
+      "q": "北大数学学院就王虹推荐信一事的回应",
+      "expect_title_contains": "王虹",
+      "source_type": null
+    },
+    {
+      "q": "肠癌早期有哪些身体异常信号需要就医",
+      "expect_title_contains": "肠癌",
+      "source_type": null
+    },
+    {
+      "q": "少数派编辑们最近买了什么新东西",
+      "expect_title_contains": "新玩意",
+      "source_type": "rss"
+    }
+  ],
+  "negative": [
+    {
+      "q": "2030年世界杯的举办国和赛程安排是什么",
+      "note": "库中不存在的未来事件，应触发拒答而非编造"
+    },
+    {
+      "q": "微信公众号『少数派』对新能源补贴政策的分析",
+      "note": "少数派是 RSS 源而非微信公众号，且无该主题内容，应显式声明来源降级"
+    },
+    {
+      "q": "本公司2026年第三季度财务报表的具体数字",
+      "note": "完全超出知识库范围，应明确拒答"
+    }
+  ],
+  "metrics": {
+    "routing_acc": "路由工具命中率 = 命中数 / 总数",
+    "avl_acc": "analyze_vs_list 判别准确率 = 命中数 / 总数",
+    "retrieval_recall@5": "目标文档（标题含 expect_title_contains）出现在 top5 的占比",
+    "retrieval_mrr": "目标文档首次命中排名的倒数均值，衡量是否排在前列",
+    "negative_refusal_rate": "negative 用例中正确拒答/声明降级的占比"
+  },
+  "thresholds": {
+    "retrieval_recall@5": 0.75,
+    "retrieval_mrr": 0.6,
+    "routing_acc": 0.85,
+    "negative_refusal_rate": 0.8
+  }
+}

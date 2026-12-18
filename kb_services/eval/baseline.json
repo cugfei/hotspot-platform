@@ -1,0 +1,5 @@
+{
+  "routing_acc": 0.833,
+  "avl_acc": 1.0,
+  "retrieval_recall@5": 1.0
+}

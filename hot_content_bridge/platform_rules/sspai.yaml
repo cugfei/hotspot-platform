@@ -1,0 +1,91 @@
+platform_id: sspai
+display_name: 少数派
+enabled: true
+hosts:
+  - sspai.com
+  - www.sspai.com
+crawl:
+  # 中文站用 BM25(english) 会把正文乱切成 )('xxx', 括号碎片；改 pruning（图片保护过滤器）保留正文图片。
+  use_target_elements: false
+  content_filter: pruning
+  excluded_selector_extra: >-
+    [class*='sidebar'],[id*='sidebar'],[class*='side-bar'],[id*='side-bar'],
+    [class*='nav'],[id*='nav'],[role*='navigation'],
+    [class*='footer'],[id*='footer'],[class*='header'],[id*='header'],
+    [class*='breadcrumb'],[id*='breadcrumb'],[class*='menu'],[id*='menu'],
+    [class*='related'],[class*='recommend'],[class*='relate'],
+    [class*='share'],[class*='social'],[class*='follow'],[class*='sns'],
+    [class*='comment'],[id*='comment'],[class*='disqus'],
+    [class*='tag'],[class*='tags'],[class*='taxonomy'],[class*='category'],[class*='cat'],
+    [class*='pagination'],[class*='pager'],[class*='page-nav'],
+    [class*='search'],[id*='search'],[class*='searchbox'],
+    [class*='toc'],[id*='toc'],[class*='table-of-contents'],
+    [class*='author'],[id*='author'],[class*='about'],
+    form, script, style, noscript, iframe, svg
+markdown_post:
+  nav_labels:
+    - 首页
+    - 主页
+    - 档案
+    - 文章档案
+    - 文章分类
+    - 分类
+    - 分类目录
+    - 标签
+    - 标签云
+    - 标签目录
+    - 关于
+    - 关于我
+    - 关于本站
+    - 自我介绍
+    - 友链
+    - 友情链接
+    - 链接
+    - 联系
+    - 联系我
+    - 留言
+    - 留言板
+    - 订阅
+    - 订阅RSS
+    - 订阅邮件
+    - 搜索
+    - 站内搜索
+    - 最新文章
+    - 最新日志
+    - 热门文章
+    - 随机文章
+    - 猜你喜欢
+    - 相关文章
+    - 相关日志
+    - 推荐阅读
+    - 上一篇
+    - 下一篇
+    - 阅读排行
+    - RSS
+    - 公众号
+    - 扫码关注
+    - 关注我们
+  drop_line_patterns:
+    - 上一篇
+    - 下一篇
+    - 相关文章
+    - 相关日志
+    - 猜你喜欢
+    - 热门文章
+    - 随机文章
+    - 推荐阅读
+    - 阅读排行
+    - 转载请注明
+    - 版权声明
+    - 版权所有
+    - 免责声明
+    - 扫一扫
+    - 扫码关注
+    - 关注公众号
+    - 本文链接
+    - 永久链接
+    - 原文链接
+    - 站点搜索
+  dedupe_paragraphs: true
+  normalize_markdown: true
+  prefer_raw_markdown: false

@@ -1,0 +1,266 @@
+# =============================================================
+# 澎湃新闻 (thepaper.cn) 内容提取规则
+# =============================================================
+# 平台标识，必须与 trendRadar/config/config.yaml 中的 platforms.sources[].id 一致
+platform_id: thepaper
+
+# 显示名称，用于日志和界面展示
+display_name: 澎湃新闻
+
+# 是否启用该规则
+enabled: true
+
+# =============================================================
+# 域名匹配配置
+# =============================================================
+# 用于无 platform_id 时的兜底匹配，填写该平台文章落地页的实际域名
+hosts:
+  - thepaper.cn
+  - m.thepaper.cn
+
+# =============================================================
+# 爬虫阶段配置 (crawl4ai)
+# =============================================================
+crawl:
+  primary_target: ".index_cententWrap,.article-content,.articleMain,.mainContent,.detail-content,.content-body,.post-content,.article_body,.article-body,.articleContent,.artContent,.text-holder,.content-wrap,.content_wrapper,.news-content,.article-detail,.article-detail-content,.article-main,.article-main-content,.articleText,.article-text,.art-text,.artTextContent"
+  css_selector: ".index_cententWrap,.article-content,.articleMain,.mainContent,.detail-content,.content-body,.post-content,.article_body,.article-body,.articleContent,.artContent,.text-holder,.content-wrap,.content_wrapper,.news-content,.article-detail,.article-detail-content,.article-main,.article-main-content,.articleText,.article-text,.art-text,.artTextContent"
+  content_filter: none
+  prefer_raw_markdown: false
+  use_target_elements: false
+  delay_before_return_html: 3.0
+  wait_until: domcontentloaded
+
+  # 【关键】额外排除的元素选择器 - 排除干扰内容
+  # 说明：排除header,footer,nav,aside以及二维码、Logo、推荐、视频、分享、早晚报等干扰内容
+  excluded_selector_extra: >-
+    header,[class*='Header'],[class*='header'],
+    footer,[class*='Footer'],[class*='footer'],
+    [class*='nav'],[class*='Nav'],[id*='nav'],
+    [class*='toolbar'],[class*='channel'],[class*='Channel'],
+    [class*='copyright'],[class*='Copyright'],
+    [class*='wuzhangai'],[class*='feedback'],[class*='Feedback'],
+    [class*='related'],[class*='recommend'],[class*='hotnews'],
+    [class*='qrcode'],[class*='QRCode'],[class*='qr-code'],[class*='QR-code'],
+    [class*='qrc'],[class*='QRc'],[class*='QR'],[class*='qrcode-box'],
+    [class*='qrcode-container'],[class*='qrcode-wrapper'],[class*='qrcode-image'],
+    [class*='qr-image'],[class*='qr-img'],[class*='qr-box'],[class*='qr-container'],
+    [class*='logo'],[class*='Logo'],[class*='brand'],[class*='Brand'],
+    [class*='扫一扫'],[class*='扫码'],[class*='关注公众号'],[class*='公众号'],
+    [class*='wechat'],[class*='WeChat'],[class*='weixin'],[class*='Weixin'],
+    [class*='subscribe'],[class*='Subscribe'],[class*='follow'],[class*='Follow'],
+    [class*='ewm'],[class*='EWM'],[class*='erweima'],[class*='Erweima'],
+    [class*='share-box'],[class*='share-bar'],[class*='share-icon'],[class*='share-btn'],
+    [class*='social'],[class*='Social'],[class*='ad-box'],[class*='ad-container'],
+    [class*='editor'],[class*='Editor'],[class*='author'],[class*='Author'],
+    [class*='reporter'],[class*='Reporter'],[class*='contact'],[class*='Contact'],
+    [class*='telephone'],[class*='phone'],[class*='tel'],[class*='mobile'],
+    [class*='copyright-box'],[class*='copyright-info'],[class*='copyright-text'],
+    [class*='footer-info'],[class*='footer-content'],[class*='footer-links'],
+    [class*='article-footer'],[class*='news-footer'],[class*='story-footer'],
+    [class*='post-footer'],[class*='entry-footer'],[class*='content-footer'],
+    [class*='bottom-bar'],[class*='bottom-info'],[class*='bottom-links'],
+    [class*='end-article'],[class*='article-end'],[class*='news-end'],
+    [class*='tag-list'],[class*='tags'],[class*='keywords'],[class*='keyword'],
+    [class*='source'],[class*='Source'],[class*='origin'],[class*='Origin'],
+    [class*='report'],[class*='Report'],[class*='tip'],[class*='Tip'],
+    [class*='call'],[class*='热线'],[class*='报料'],[class*='投诉'],
+    [class*='反馈'],[class*='Feedback'],[class*='suggest'],[class*='Suggest'],
+    [class*='contact-us'],[class*='contactus'],[class*='about-us'],[class*='aboutus'],
+    [class*='morning'],[class*='evening'],[class*='daily'],[class*='newsletter'],
+    [class*='早晚报'],[class*='早报'],[class*='晚报'],[class*='晨报'],
+    [class*='news-wrap'],[class*='news-wrapper'],[class*='news-container'],
+    [class*='column-list'],[class*='column-item'],[class*='column-nav'],
+    [class*='section-nav'],[class*='section-list'],[class*='section-item'],
+    [class*='comment'],[class*='Comment'],[class*='review'],[class*='Review'],
+    [class*='discuss'],[class*='Discuss'],[class*='interaction'],[class*='Interaction'],
+    [class*='reply'],[class*='Reply'],[class*='message'],[class*='Message'],
+    [class*='user'],[class*='User'],[class*='avatar'],[class*='Avatar'],
+    [class*='nickname'],[class*='Nickname'],[class*='author-info'],[class*='authorInfo'],
+    [class*='floor'],[class*='Floor'],[class*='praise'],[class*='Praise'],
+    [class*='thumbs'],[class*='Thumbs'],[class*='likes'],[class*='Likes']
+
+markdown_post:
+  # 是否规范化 Markdown 格式（标题、段落、列表、图片等）
+  normalize_markdown: true
+
+  # 是否在文首添加热榜摘要信息
+  prepend_hot_summary: true
+
+  # 【关键】导航标签列表
+  # 说明：行内容匹配这些词时会被当作导航项删除（纯文本或带项目符号）
+  nav_labels:
+    - 要闻
+    - 深度
+    - 直播
+    - 视频
+    - 时事
+    - 更多
+    - 问吧
+    - 澎湃
+    - 首页
+    - 关注
+    - 订阅
+    - 收藏
+    - 互动
+    - 答题
+    - 游戏
+    - 活动
+    - 推广
+    - 下载
+    - APP
+    - 客户端
+    - 二维码
+    - 早晚报
+    - 澎湃矩阵
+    - 法律声明
+    - 广告合作
+    - 联系我们
+    - 关于我们
+    - 反馈
+
+  # 【关键】行删除模式列表
+  # 说明：行内容包含这些字符串时会被删除（正则 OR 匹配）
+  drop_line_patterns:
+    - "互联网新闻信息服务许可证"
+    - "增值电信业务"
+    - "报业有限公司"
+    - "东方报业"
+    - "扫码关注"
+    - "微信扫一扫"
+    - "分享到"
+    - "上一篇"
+    - "下一篇"
+    - "返回首页"
+    - "相关阅读"
+    - "推荐阅读"
+    - "ICP备"
+    - "网安备"
+    - "查看更多"
+    - "开始答题"
+    - "扫码下载"
+    - "下载澎湃新闻"
+    - "澎湃新闻客户端"
+    - "下载APP"
+    - "打开APP"
+    - "客户端"
+    - "二维码"
+    - "扫一扫"
+    - "长按保存"
+    - "官方微信"
+    - "官方微博"
+    - "点击加载"
+    - "重新加载"
+    - "参与互动"
+    - "立即订阅"
+    - "订阅成功"
+    - "点击订阅"
+    - "关注我们"
+    - "扫码关注"
+    - "早晚报"
+    - "Android版"
+    - "iOS版"
+    - "iPhone版"
+    - "iPad版"
+    - "关于澎湃"
+    - "加入澎湃"
+    - "广告合作"
+    - "法律声明"
+    - "澎湃矩阵"
+    - "澎湃号"
+    - "澎湃视频"
+    - "澎湃直播"
+    - "澎湃观点"
+    - "澎湃思想"
+    - "澎湃生活"
+    - "澎湃科技"
+    - "澎湃财经"
+    - "澎湃体育"
+    - "澎湃娱乐"
+    - "澎湃文化"
+    - "澎湃历史"
+    - "澎湃军事"
+    - "澎湃国际"
+    - "澎湃国内"
+    - "澎湃社论"
+    - "澎湃社评"
+    - "澎湃评论"
+    - "澎湃观察"
+    - "澎湃专题"
+    - "澎湃专栏"
+    - "澎湃智库"
+    - "澎湃湃客"
+    - "澎湃问吧"
+    - "澎湃报料"
+    - "澎湃投诉"
+    - "澎湃举报"
+    - "澎湃建议"
+    - "澎湃反馈"
+    - "澎湃联系"
+    - "澎湃地址"
+    - "澎湃电话"
+    - "澎湃邮箱"
+    - "澎湃邮编"
+    - "澎湃传真"
+    - "澎湃微信"
+    - "澎湃微博"
+    - "澎湃抖音"
+    - "澎湃快手"
+    - "澎湃B站"
+    - "澎湃头条"
+    - "澎湃百家"
+    - "澎湃企鹅"
+    - "澎湃网易"
+    - "澎湃搜狐"
+    - "澎湃凤凰"
+    - "澎湃一点"
+    - "澎湃新浪"
+    - "澎湃腾讯"
+    - "澎湃UC"
+    - "澎湃趣头"
+    - "澎湃东方"
+    - "澎湃天天"
+    - "澎湃看天下"
+    - "新闻报料"
+    - "报料热线"
+    - "报料邮箱"
+    - "派生万物"
+    - "开放平台"
+    - "IP SHANGHAI"
+    - "SIXTH TONE"
+    - "责任编辑"
+    - "图片编辑"
+    - "校对"
+    - "未经授权不得转载"
+    - "我要举报"
+    - "【专题】"
+    - "设计+"
+    - "_1_"
+    - "_2_"
+    - "_3_"
+    - "_4_"
+    - "_5_"
+    - "_6_"
+    - "_7_"
+    - "_8_"
+    - "_9_"
+    - "_10_"
+    - "_11_"
+    - "_12_"
+    - "_13_"
+    - "_14_"
+    - "_15_"
+    - "_16_"
+    - "_17_"
+    - "_18_"
+    - "_19_"
+    - "_20_"
+    - "_21_"
+    - "_22_"
+    - "_23_"
+    - "_24_"
+    - "_25_"
+    - "_26_"
+    - "_27_"
+    - "_28_"
+    - "_29_"
+    - "_30_"

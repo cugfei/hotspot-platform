@@ -1,0 +1,46 @@
+platform_id: ithome
+display_name: IT之家
+enabled: true
+
+hosts:
+  - ithome.com
+  - m.ithome.com
+
+crawl:
+  # IT之家正文容器为 div.post_content（#paragraph），需等 JS 渲染
+  primary_target: ".post_content"
+  css_selector: ".post_content"
+  content_filter: none
+  prefer_raw_markdown: true
+  use_target_elements: false
+  wait_until: networkidle
+  delay_before_return_html: 1.0
+  # 正文图片为懒加载：src 是占位图 t.png，真实地址在 data-original / srcset。
+  # 通用懒加载修复（article_crawler._LAZY_IMAGE_FIX_JS）会在抓取前把 src 换成真实
+  # CDN 地址并补全 alt，无需在此单独配置 js_code；如后续需额外 JS 可在此追加。
+
+  excluded_selector_extra: >-
+    header,[class*='Header'],[class*='header'],
+    footer,[class*='Footer'],[class*='footer'],
+    [class*='nav'],[class*='Nav'],[id*='nav'],
+    [class*='sidebar'],[class*='Sidebar'],[class*='aside'],[class*='Aside'],
+    [class*='comment'],[class*='Comment'],[class*='reply'],[class*='Reply'],
+    [class*='recommend'],[class*='Recommend'],[class*='related'],[class*='Related'],
+    [class*='advert'],[class*='ad-'],[class*='banner'],[class*='Banner'],
+    [class*='share'],[class*='Share'],[class*='qrcode'],[class*='QRCode'],
+    [class*='footer-info'],[class*='copyright'],[class*='Copyright']
+
+markdown_post:
+  dedupe_paragraphs: true
+  normalize_markdown: true
+  prepend_hot_summary: true
+  nav_labels:
+    - 首页
+    - 推荐
+    - 资讯
+    - 关于
+    - 联系
+  drop_line_patterns:
+    - "免责声明"
+    - "版权"
+    - "未经授权"

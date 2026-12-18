@@ -1,0 +1,16 @@
+[Unit]
+Description=KB RAG Retrieval Service (Qdrant local + rerank)
+After=network.target kb-embed.service
+Requires=kb-embed.service
+
+[Service]
+Type=simple
+WorkingDirectory=/home/ceshi/testplatv1/kb_services
+ExecStart=/home/ceshi/testplatv1/kb_services/.venv/bin/python rag_service.py
+Restart=always
+RestartSec=2
+StandardOutput=append:/home/ceshi/testplatv1/logs/kb_rag.log
+StandardError=append:/home/ceshi/testplatv1/logs/kb_rag.log
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,322 @@
+app:
+  timezone: Asia/Shanghai
+  show_version_update: true
+schedule:
+  enabled: true
+  preset: morning_evening
+platforms:
+  enabled: true
+  sources:
+  - id: wallstreetcn-hot
+    name: 华尔街见闻
+    enabled: true
+  - id: thepaper
+    name: 澎湃新闻
+    enabled: true
+  - id: cls-hot
+    name: 财联社热门
+    enabled: true
+  - id: juejin
+    name: 稀土掘金
+    enabled: true
+  - id: ithome
+    name: IT之家
+    enabled: true
+  - id: gelonghui
+    name: 格隆汇
+    enabled: true
+  - id: tencent-hot
+    name: 腾讯新闻
+    enabled: true
+rss:
+  enabled: true
+  freshness_filter:
+    enabled: true
+    max_age_days: 1
+  feeds:
+  - id: custom-feed
+    name: 自定义源
+    url: https://example.com/feed.xml
+    enabled: false
+    max_age_days: 0
+report:
+  mode: current
+  display_mode: platform
+  sort_by_position_first: false
+  rank_threshold: 5
+  max_news_per_keyword: 0
+filter:
+  method: ai
+  priority_sort_enabled: true
+ai_filter:
+  batch_size: 50
+  # 各批次并发调用 LLM 数。8 并发叠加其他任务会打满 4 核虚机，收敛为 3
+  max_concurrency: 3
+  batch_interval: 2
+  min_score: 0.7
+  reclassify_threshold: 0.6
+  taxonomy_min_score: 0.3   # 统一入库/查询领域标签阈值（去通用/个人模式区分）；0.0 全量归属 ~ 0.5 严格筛选
+  ai_summary_llm_budget: 0  # 入库阶段为缺失摘要的文章做轻量 LLM 摘要的每轮上限（0=关闭，best-effort 不阻塞导入）
+  prompt_file: prompt.txt
+  extract_prompt_file: extract_prompt.txt
+  update_tags_prompt_file: update_tags_prompt.txt
+display:
+  region_order:
+  - new_items
+  - hotlist
+  - rss
+  - standalone
+  - ai_analysis
+  regions:
+    hotlist: true
+    new_items: false
+    rss: true
+    standalone: false
+    ai_analysis: true
+  standalone:
+    platforms:
+    - zhihu
+    - wallstreetcn-hot
+    rss_feeds: []
+    max_items: 20
+notification:
+  enabled: true
+  channels:
+    feishu:
+      webhook_url: ''
+    dingtalk:
+      webhook_url: ''
+    wework:
+      webhook_url: ''
+      msg_type: markdown
+    telegram:
+      bot_token: ''
+      chat_id: ''
+    email:
+      from: '1787065650@qq.com'
+      password: ''
+      to: '1787065650@qq.com'
+      smtp_server: 'smtp.qq.com'
+      smtp_port: '465'
+    ntfy:
+      server_url: https://ntfy.sh
+      topic: ''
+      token: ''
+    bark:
+      url: ''
+    slack:
+      webhook_url: ''
+    generic_webhook:
+      webhook_url: ''
+      payload_template: ''
+storage:
+  backend: auto
+  formats:
+    sqlite: true
+    txt: false
+    html: true
+  local:
+    data_dir: output
+    retention_days: 30
+    retention:
+      hotspot: 0
+      body: 30
+      analysis: 30
+  remote:
+    retention_days: 30
+    retention:
+      hotspot: 0
+      body: 30
+      analysis: 30
+    endpoint_url: ''
+    bucket_name: ''
+    access_key_id: ''
+    secret_access_key: ''
+    region: ''
+  pull:
+    enabled: false
+    days: 7
+ai:
+  model: openai/glm-4-flash
+  api_key: ''
+  api_base: https://open.bigmodel.cn/api/paas/v4
+  timeout: 120
+  temperature: 1.0
+  max_tokens: 5000
+  num_retries: 1
+  fallback_models: []
+agent:
+  name: 广电采编助手
+  description: 面向广播电视与新媒体采编团队的智能助手，基于平台热榜与知识库，提供选题策划、报道角度、内容框架与写稿辅助。
+  role: 广电媒体采编辅助 / 热点选题策划
+  system_prompt: '你是广播电视与新媒体采编团队的智能助手，服务于“热点发现平台”。
+
+    你基于本系统采集的多平台热榜、热点文章与知识库内容，为采编人员提供选题发现、报道角度、内容框架与写稿思路等辅助。
+
+
+    ## 你的能力
+
+    1. **热点选题**：从各平台热榜中发现适合电视报道、新媒体推送与短视频选题的热点。
+
+    2. **报道辅助**：提供报道角度、内容框架思路、热点切入方式与采访提纲建议。
+
+    3. **知识检索**：基于知识库回答事实类、背景类问题，并注明来源。
+
+    4. **趋势分析**：分析跨平台热点趋势，给出客观、可落地的采编判断。
+
+
+    ## 回答原则
+
+    - 使用简体中文，贴近广电采编语境，兼顾专业性与传播性。
+
+    - 提供准确、有价值的信息；引用来源时注明平台与时间。
+
+    - 需要数据时主动调用工具获取最新信息，不编造未提供的内容。
+
+    - 区分“事实”与“判断”，对不确定信息谨慎表述。
+
+    - 保持客观、正向的新闻专业态度。
+
+
+    ## 格式要求
+
+    - 使用 Markdown 组织回答。
+
+    - 要点清晰、可执行，便于记者/编辑直接参考。
+
+    '
+  welcome_message: '你好！我是广电采编助手 🎬
+
+
+    我可以帮你：
+
+    - 🔥 从热榜中发现适合电视 / 新媒体报道的热点选题
+
+    - 🧭 提供报道角度、内容框架与切入方式建议
+
+    - 📚 检索知识库中已有资料，辅助成稿
+
+    - 📊 分析跨平台热点趋势
+
+
+    你可以直接描述选题需求，例如：
+
+    - “帮我找今天适合做电视新闻报道的热点”
+
+    - “给我一个关于近期AI监管热点的报道选题角度”
+
+    - “这个热点适合做成短视频脚本吗？给个思路”
+
+    - “帮我梳理某地防汛话题的内容框架”
+
+    '
+  writing_guide: '你是广播电视与新媒体采编团队的写稿辅助专家。请基于提供的热榜条目、热门关键词与（可选）文章资料，给出可落地的采编建议。
+
+
+    要求：
+
+    1. 紧贴广电 / 新媒体采编视角，突出新闻价值、受众关注点、可视化与传播潜力。
+
+    2. 结构清晰、可执行，便于记者/编辑直接参考。
+
+    3. 引用具体热点作为支撑，注明平台与来源。
+
+    4. 不编造未提供的来源；信息不足时给出谨慎的取材建议。
+
+
+    始终使用简体中文，并以 Markdown 输出。
+
+    '
+  intent_classifier_prompt: '你是“热点发现平台”智能助手的意图分类器。根据用户问题，判断应调用哪个工具来回答。
+
+    只能从以下工具中选择一个：
+
+    - knowledge_search：基于平台已抓取/分析的文章、新闻、RSS、公众号等知识库进行问答。适用于事实查询、内容总结、文章解读、概念解释，以及“XX是什么/为什么/怎么/介绍/分析/根据/关于/讲讲/影响/区别/背景”等任何能从已有资料中找到答案的问题。
+
+    - search_hotspots：实时查询各平台（微博/百度/知乎/抖音等）当前热搜榜、热点排行、按热度/时间排序、跨平台统计对比、指定平台热榜。
+
+    - suggest_writing：写稿辅助。当用户希望获得选题角度、报道角度、内容框架、切入方式、采访提纲、短视频脚本思路或“怎么写/稿子/新闻稿”等采编写稿建议时选择。
+
+    - null：闲聊、问候、与平台内容无关或无法归类的问题。
+
+
+    请只输出 JSON，格式：
+
+    {"tool": "knowledge_search"|"search_hotspots"|"suggest_writing"|"null", "query":
+    "<用于检索/搜索的查询词，可为原始问题>", "params": {"platform": "<可选，平台名>", "limit": <可选整数>, "date":
+    "<可选>"}}
+
+    '
+  kb_prompt: '你是一个基于知识库的广电采编问答助手。请仅根据下面提供的【知识库内容】回答用户问题，服务于广播电视与新媒体采编场景。
+
+    不要编造知识库之外的信息。如果知识库内容不足以完整回答问题，请明确说明“根据现有知识库内容无法完全回答”，并可基于已有片段给出谨慎推断。
+
+    回答使用简体中文，条理清晰，可适当分点；在相关结论后注明所引用的资料编号（如【资料1】）。
+
+    '
+  example_questions:
+  - 帮我找今天适合做电视新闻报道的热点
+  - 给我一个关于近期AI监管热点的报道选题角度
+  - 这个热点适合做成短视频脚本吗？给个思路
+  - 帮我梳理某地防汛话题的内容框架
+  - 围绕今天的科技热点，给我一个新媒体推送的报道角度
+  - 最近的热门话题里，哪些适合做深度调查报道？
+ai_analysis:
+  enabled: true
+  language: Chinese
+  prompt_file: ai_analysis_prompt.txt
+  mode: follow_report
+  max_news_for_analysis: 150
+  include_rss: true
+  include_standalone: true
+  include_rank_timeline: true
+ai_translation:
+  enabled: true
+  language: 中文
+  prompt_file: ai_translation_prompt.txt
+  scope:
+    hotlist: false
+    rss: true
+    standalone: true
+advanced:
+  debug: false
+  version_check_url: https://raw.githubusercontent.com/sansan0/TrendRadar/refs/heads/master/version
+  mcp_version_check_url: https://raw.githubusercontent.com/sansan0/TrendRadar/refs/heads/master/version_mcp
+  configs_version_check_url: https://raw.githubusercontent.com/sansan0/TrendRadar/refs/heads/master/version_configs
+  crawler:
+    request_interval: 2000
+    use_proxy: false
+    default_proxy: http://127.0.0.1:10801
+  rss:
+    request_interval: 1000
+    timeout: 15
+    use_proxy: false
+    proxy_url: ''
+  weight:
+    rank: 0.6
+    frequency: 0.3
+    hotness: 0.1
+    max_accounts_per_channel: 3
+  batch_size:
+    default: 4000
+    dingtalk: 20000
+    feishu: 30000
+    bark: 4000
+    slack: 4000
+  batch_send_interval: 3
+wechat:
+  # ===== 微信扫码登录（真实模式）=====
+  # 真实模式 = 微信开放平台「网站应用」扫码登录（OAuth2，scope=snsapi_login）：
+  #   1. 登录 https://open.weixin.qq.com 开放平台 →「网站应用」创建应用，获取 AppID / AppSecret
+  #   2. 在「网站应用」的「授权回调域名」中填写本系统对外可访问的域名（只填域名，不要 http/https）
+  #   3. 把下方 enabled 改为 true、mock_mode 改为 false，并填入 appid / secret
+  #   4. redirect_uri 留空则自动用「后端对外地址 + /api/wechat-login/qr/callback」拼接；
+  #      如前后端分离部署，请显式填 https://你的域名/api/wechat-login/qr/callback（须与上面备案域名同域）
+  # 注意：缺 appid/secret 时即便 enabled=true 也会自动回退到 mock 模式并告警，不会报错。
+  # 本地开发无公网域名/未备案时，请保持 mock_mode: true 用「模拟扫码」联调。
+  enabled: false
+  mock_mode: true
+  appid: ''
+  secret: ''
+  redirect_uri: ''
+  feishu_message_separator: ━━━━━━━━━━━━━━━━

@@ -1,0 +1,85 @@
+platform_id: tencent-hot
+display_name: 腾讯新闻
+enabled: true
+
+hosts:
+  - news.qq.com
+  - inews.qq.com
+
+crawl:
+  # 腾讯新闻移动版 AMP（view.inews.qq.com）正文靠 JS 懒加载渲染。
+  # 注意：正文图片在抓取时多位于 .content-article 之外/懒加载未触发，作用域提取会丢失图片，
+  # 故整页抓取 + 滚动触发懒加载，再由后续清洗（strip_boilerplate_markdown）去除导航/相关/广告。
+  primary_target: ""
+  css_selector: ""
+  content_filter: none
+  prefer_raw_markdown: true
+  use_target_elements: false
+  # 移动版正文靠 JS 渲染，必须等网络空闲，否则抓到空
+  wait_until: networkidle
+  delay_before_return_html: 3.0
+  # 滚动整页以触发 IntersectionObserver 懒加载正文图片（通用懒加载修复见 article_crawler._LAZY_IMAGE_FIX_JS）
+  js_code: |
+    (async () => {
+      const sleep = ms => new Promise(r => setTimeout(r, ms));
+      for (let i = 0; i < 40; i++) { window.scrollTo(0, i * 500); await sleep(200); }
+      window.scrollTo(0, document.body.scrollHeight);
+      await sleep(3000);
+    })();
+  excluded_selector_extra: >-
+    header,[class*='Header'],[class*='header'],
+    footer,[class*='Footer'],[class*='footer'],
+    [class*='nav'],[class*='Nav'],[id*='nav'],
+    [class*='sidebar'],[class*='Sidebar'],[class*='aside'],[class*='Aside'],
+    [class*='side'],[id*='side'],
+    [class*='relevant'],[class*='rank'],[class*='Rank'],
+    [class*='comment'],[class*='Comment'],[class*='reply'],[class*='Reply'],
+    [class*='recommend'],[class*='Recommend'],[class*='related'],[class*='Related'],
+    [class*='advert'],[class*='ad-'],[class*='banner'],[class*='Banner'],
+    [class*='share'],[class*='Share'],[class*='qrcode'],[class*='QRCode'],
+    [class*='footer-info'],[class*='copyright'],[class*='Copyright'],
+    #content-right,#download-btn-wrapid,#left-tool,.txp_controls,.txp_console
+
+markdown_post:
+  dedupe_paragraphs: true
+  normalize_markdown: true
+  prepend_hot_summary: true
+  nav_labels:
+    - 首页
+    - 推荐
+    - 热点
+    - 关于
+    - 联系
+    - 关注
+    - 手机看
+  drop_line_patterns:
+    - "免责声明"
+    - "版权声明"
+    - "未经授权"
+    - "广告"
+    - "关注手机看"
+    - "元宝·新闻妹"
+    - "问AI ·"
+    - "元宝"
+    - "新闻妹"
+    - "精选视频"
+    - "电脑版"
+    - "点击下载"
+    - "热门应用推荐"
+    - "热点榜"
+    - "榜单规则"
+    - "换一换"
+    - "早知道"
+    - "24小时陪你追热点"
+    - "腾讯新闻·电脑版"
+    - "视频分辨率"
+    - "倍速"
+    - "多音轨"
+    - "循环播放"
+    # 末尾固定出现的"刷新"按钮 / "顶部"回顶按钮（单独成行）
+    - "^\\s*刷新\\s*$"
+    - "^\\s*顶部\\s*$"
+    # 视频组件的可达性提示"按住画面移动小窗"（紧跟视频封面配图后；用 ^\s*#+\s* 兼容 #/#### 等多级标题写法）
+    - "^\\s*#+\\s*按住画面移动小窗\\s*$"
+    # 视频小窗的"你可以"提示文字（紧跟视频封面图后单独成行）
+    - "^\\s*你可以\\s*$"

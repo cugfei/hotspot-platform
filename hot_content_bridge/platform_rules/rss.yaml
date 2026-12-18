@@ -1,0 +1,84 @@
+# RSS / Atom 博客订阅通用规则（platform_id=rss）
+# 注意：platform_rules/*.yaml 使用嵌套结构（crawl: / markdown_post:），
+# 博客站结构差异大，这里只做「安全通用」去噪：
+# 剔除页眉/页脚/侧栏/评论/分享/相关推荐等常见栏目，并补足博客常见导航词。
+platform_id: rss
+display_name: RSS 订阅
+enabled: true
+hosts: []
+crawl:
+  # 不强制主容器，沿用全局 DEFAULT_TARGET_ELEMENTS（article/main/.post-content 等）
+  use_target_elements: false
+  target_elements: []
+  # 额外剔除的页面栏目（CSS 选择器）
+  excluded_selector_extra: >-
+    [class*='sidebar'],[id*='sidebar'],
+    [class*='side-bar'],[id*='side-bar'],
+    [class*='footer'],[id*='footer'],
+    [class*='header'],[id*='header'],
+    [class*='nav'],[id*='nav'],[role*='nav'],
+    [class*='comment'],[id*='comment'],[class*='comments'],
+    [class*='related'],[class*='recommend'],[class*='recommended'],
+    [class*='share'],[class*='social'],[class*='follow'],
+    [class*='tag'],[class*='tags'],[class*='category'],[class*='categories'],
+    [class*='breadcrumb'],[class*='pagination'],[class*='pager'],
+    [class*='newsletter'],[class*='subscribe'],[class*='subscription'],
+    [class*='ad'],[class*='ads'],[class*='promo'],[class*='promotion'],
+    [class*='copyright'],[class*='author-card'],[class*='about-author'],
+    [class*='toc'],[id*='toc'],[class*='table-of-contents']
+  # 沿用全局 content_filter（bm25 以标题为查询聚焦于正文）
+  content_filter: null
+markdown_post:
+  # 博客常见导航词（命中即视为栏目，丢弃）
+  nav_labels:
+    - 首页
+    - 主页
+    - 归档
+    - 文章归档
+    - 分类
+    - 标签
+    - 标签云
+    - 关于
+    - 关于我
+    - 关于本站
+    - 友链
+    - 友情链接
+    - 联系
+    - 联系我
+    - 留言
+    - 留言板
+    - 订阅
+    - 订阅RSS
+    - 搜索
+    - 站内搜索
+    - 最新文章
+    - 热门文章
+    - 猜你喜欢
+    - 相关文章
+    - 推荐阅读
+    - 上一篇
+    - 下一篇
+    - RSS
+    - 公众号
+    - 扫码关注
+    - 关注我们
+  # 额外行级丢弃（博客页脚/版权/声明等）
+  drop_line_patterns:
+    - 上一篇
+    - 下一篇
+    - 相关文章
+    - 猜你喜欢
+    - 热门文章
+    - 推荐阅读
+    - 转载请注明
+    - 版权声明
+    - 版权所有
+    - 免责声明
+    - 扫一扫
+    - 扫码关注
+    - 关注公众号
+    - 本文链接
+    - 永久链接
+  dedupe_paragraphs: true
+  normalize_markdown: true
+  prefer_raw_markdown: false

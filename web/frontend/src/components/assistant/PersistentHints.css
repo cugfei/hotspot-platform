@@ -1,0 +1,206 @@
+/* 对话中常驻可折叠提示条样式 */
+
+/* 注：组件用 Fragment 直接返回窄条(.persistent-hints-bar)与面板(.persistent-hints-panel)，
+   二者是 .messages-list 的直接子项。吸顶的仅限这条窄 bar，展开的面板回到正常文档流，
+   滚动时随内容划走，不再遮挡回答。 */
+
+/* 吸顶常驻的窄条：仅这条吸顶，贯穿整段对话 */
+.persistent-hints-bar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin: 2px 0 12px;
+  padding: 9px 14px;
+  /* 近不透明底色，确保滚动到其下方的内容被遮住、阅读清晰 */
+  background:
+    linear-gradient(135deg, rgba(99, 102, 241, 0.14), rgba(194, 104, 63, 0.12)),
+    rgba(255, 255, 255, 0.92);
+  border: 1px solid rgba(99, 102, 241, 0.20);
+  border-radius: 12px;
+  cursor: pointer;
+  font-family: inherit;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  transition: background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.persistent-hints-bar:hover {
+  background:
+    linear-gradient(135deg, rgba(99, 102, 241, 0.18), rgba(194, 104, 63, 0.15)),
+    rgba(255, 255, 255, 0.96);
+  border-color: rgba(99, 102, 241, 0.34);
+  box-shadow: 0 4px 14px rgba(99, 102, 241, 0.12);
+}
+
+.persistent-hints-bar:focus-visible {
+  outline: 2px solid #6366f1;
+  outline-offset: 2px;
+}
+
+.persistent-hints-bar-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  color: #ffffff;
+  background: linear-gradient(135deg, #6366f1, #C2683F);
+  flex-shrink: 0;
+}
+
+.persistent-hints-bar-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #1f2329;
+}
+
+.persistent-hints-bar-sub {
+  font-size: 12px;
+  color: #8a8f99;
+}
+
+.persistent-hints-bar-chevron {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  color: #6366f1;
+}
+
+/* 展开浮层：全屏遮罩，从顶部滑下的抽屉，点遮罩 / 关闭 / Esc 关闭，完全不占正文空间 */
+.persistent-hints-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  background: rgba(15, 17, 26, 0.42);
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+  animation: persistent-hints-overlay-in 0.18s ease;
+}
+
+.persistent-hints-drawer {
+  width: min(760px, 100%);
+  max-height: 82vh;
+  display: flex;
+  flex-direction: column;
+  background: #ffffff;
+  border: 1px solid #ededed;
+  border-top: none;
+  border-radius: 0 0 20px 20px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.18);
+  overflow: hidden;
+  animation: persistent-hints-drawer-in 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.persistent-hints-drawer-head {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 13px 16px;
+  border-bottom: 1px solid #f0f0f2;
+  background:
+    linear-gradient(135deg, rgba(99, 102, 241, 0.10), rgba(194, 104, 63, 0.08)),
+    #ffffff;
+}
+
+.persistent-hints-drawer-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #1f2329;
+}
+
+.persistent-hints-drawer-title svg {
+  color: #6366f1;
+}
+
+.persistent-hints-drawer-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: none;
+  border-radius: 9px;
+  background: rgba(31, 35, 41, 0.05);
+  color: #6b7280;
+  cursor: pointer;
+  transition: background 0.2s ease, color 0.2s ease;
+}
+
+.persistent-hints-drawer-close:hover {
+  background: rgba(31, 35, 41, 0.10);
+  color: #1f2329;
+}
+
+.persistent-hints-drawer-close:focus-visible {
+  outline: 2px solid #6366f1;
+  outline-offset: 2px;
+}
+
+.persistent-hints-panel-body {
+  /* 关键：flex:1 + min-height:0 才会真正形成滚动容器并显示内容 */
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 18px;
+}
+
+@keyframes persistent-hints-overlay-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes persistent-hints-drawer-in {
+  from { transform: translateY(-100%); opacity: 0.5; }
+  to { transform: translateY(0); opacity: 1; }
+}
+
+@media (prefers-color-scheme: dark) {
+  .persistent-hints-bar {
+    background:
+      linear-gradient(135deg, rgba(99, 102, 241, 0.22), rgba(194, 104, 63, 0.16)),
+      rgba(20, 22, 33, 0.92);
+    border-color: rgba(99, 102, 241, 0.38);
+  }
+  .persistent-hints-bar-title {
+    color: #e5e7eb;
+  }
+  .persistent-hints-bar-sub {
+    color: #9ca3af;
+  }
+  .persistent-hints-overlay {
+    background: rgba(0, 0, 0, 0.55);
+  }
+  .persistent-hints-drawer {
+    background: #1f2233;
+    border-color: #2c2f44;
+  }
+  .persistent-hints-drawer-head {
+    background:
+      linear-gradient(135deg, rgba(99, 102, 241, 0.18), rgba(194, 104, 63, 0.12)),
+      #1f2233;
+    border-bottom-color: #2c2f44;
+  }
+  .persistent-hints-drawer-title {
+    color: #e5e7eb;
+  }
+  .persistent-hints-drawer-close {
+    background: rgba(255, 255, 255, 0.08);
+    color: #c4b5fd;
+  }
+  .persistent-hints-drawer-close:hover {
+    background: rgba(255, 255, 255, 0.14);
+    color: #e5e7eb;
+  }
+}

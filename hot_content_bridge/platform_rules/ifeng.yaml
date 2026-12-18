@@ -1,0 +1,352 @@
+# =============================================================
+# 凤凰网 (ifeng.com) 内容提取规则
+# =============================================================
+platform_id: ifeng
+display_name: 凤凰网
+enabled: true
+
+hosts:
+  - ifeng.com
+  - news.ifeng.com
+  - tech.ifeng.com
+  - finance.ifeng.com
+  - v.ifeng.com
+  - ishare.ifeng.com
+
+# =============================================================
+# 爬虫阶段配置 (crawl4ai)
+# =============================================================
+crawl:
+  primary_target: "[class*='index_artical']"
+  css_selector: "[class*='index_artical']"
+
+  # bm25 过滤器会把每句输出成 ('文本', + 文本 + ) 的格式并重复，污染正文；
+  # 改用原始 markdown（配合 excluded_selector_extra 剔除侧边栏），正文更干净。
+  content_filter: none
+
+  prefer_raw_markdown: true
+
+  use_target_elements: false
+
+  delay_before_return_html: 2.0
+
+  wait_until: domcontentloaded
+
+  # 凤凰网正文图片为懒加载：<img> 的 src 是 1x1 占位图(data:image)，
+  # 真实地址在 data-lazyload / data-src / data-original 等属性里。
+  # 抓取前把这些真实地址写回 src，否则正文图片会被当成占位图丢弃，
+  # 而侧边栏/广告图（有真实 src）反而被保留。
+  js_code: |
+    (() => {
+      var attrs = ['data-lazyload', 'data-original', 'data-src', 'data-lazy-src', 'data-actualsrc', 'data-original-src'];
+      document.querySelectorAll('img').forEach(function (img) {
+        for (var i = 0; i < attrs.length; i++) {
+          var v = img.getAttribute(attrs[i]);
+          if (v && !/^data:/.test(v) && v.indexOf('placeholder') === -1) {
+            img.setAttribute('src', v);
+            break;
+          }
+        }
+      });
+    })();
+
+  excluded_selector_extra: >-
+    header,[class*='Header'],[class*='header'],
+    footer,[class*='Footer'],[class*='footer'],
+    nav,[class*='nav'],[class*='Nav'],[id*='nav'],
+    [class*='toolbar'],[class*='channel'],[class*='Channel'],
+    [class*='copyright'],[class*='Copyright'],[class*='copyright-box'],
+    [class*='copyright-info'],[class*='copyright-text'],
+    [class*='feedback'],[class*='Feedback'],[class*='反馈'],[class*='suggest'],[class*='Suggest'],
+    [class*='related'],[class*='recommend'],[class*='Recommend'],[class*='hotnews'],
+    [class*='relatedNews'],[class*='related-news'],
+    [class*='qrcode'],[class*='QRCode'],[class*='qr-code'],[class*='QR-code'],
+    [class*='qrc'],[class*='QRc'],[class*='QR'],[class*='qrcode-box'],
+    [class*='qrcode-container'],[class*='qrcode-wrapper'],[class*='qrcode-image'],
+    [class*='qr-image'],[class*='qr-img'],[class*='qr-box'],[class*='qr-container'],
+    [class*='logo'],[class*='Logo'],[class*='brand'],[class*='Brand'],
+    [class*='扫一扫'],[class*='扫码'],[class*='关注公众号'],[class*='公众号'],
+    [class*='wechat'],[class*='WeChat'],[class*='weixin'],[class*='Weixin'],
+    [class*='subscribe'],[class*='Subscribe'],[class*='follow'],[class*='Follow'],
+    [class*='ewm'],[class*='EWM'],[class*='erweima'],[class*='Erweima'],
+    [class*='share-box'],[class*='share-bar'],[class*='share-icon'],[class*='share-btn'],
+    [class*='share_box'],[class*='social'],[class*='Social'],
+    [class*='ad-box'],[class*='ad-container'],[class*='ad_'],[class*='_ad'],[class*='AD'],
+    [class*='advertisement'],[class*='advert'],[class*='Advert'],
+    [class*='editor'],[class*='Editor'],[class*='author'],[class*='Author'],
+    [class*='reporter'],[class*='Reporter'],[class*='contact'],[class*='Contact'],
+    [class*='telephone'],[class*='phone'],[class*='tel'],[class*='mobile'],
+    [class*='footer-info'],[class*='footer-content'],[class*='footer-links'],
+    [class*='article-footer'],[class*='news-footer'],[class*='story-footer'],
+    [class*='post-footer'],[class*='entry-footer'],[class*='content-footer'],
+    [class*='bottom-bar'],[class*='bottom-info'],[class*='bottom-links'],
+    [class*='end-article'],[class*='article-end'],[class*='news-end'],[class*='end_1O-ki'],
+    [class*='tag-list'],[class*='tags'],[class*='keywords'],[class*='keyword'],
+    [class*='source'],[class*='Source'],[class*='origin'],[class*='Origin'],[class*='sourceTitle'],
+    [class*='report'],[class*='Report'],[class*='tip'],[class*='Tip'],
+    [class*='call'],[class*='热线'],[class*='报料'],[class*='投诉'],
+    [class*='contact-us'],[class*='contactus'],[class*='about-us'],[class*='aboutus'],
+    [class*='news-wrap'],[class*='news-wrapper'],[class*='news-container'],
+    [class*='column-list'],[class*='column-item'],[class*='column-nav'],
+    [class*='section-nav'],[class*='section-list'],[class*='section-item'],
+    [class*='comment'],[class*='Comment'],[class*='review'],[class*='Review'],
+    [class*='discuss'],[class*='Discuss'],[class*='interaction'],[class*='Interaction'],
+    [class*='reply'],[class*='Reply'],[class*='message'],[class*='Message'],
+    [class*='user'],[class*='User'],[class*='avatar'],[class*='Avatar'],
+    [class*='nickname'],[class*='Nickname'],[class*='author-info'],[class*='authorInfo'],
+    [class*='floor'],[class*='Floor'],[class*='praise'],[class*='Praise'],
+    [class*='thumbs'],[class*='Thumbs'],[class*='likes'],[class*='Likes'],
+    [class*='凤凰号'],[class*='fenggh'],[class*='ifenghao'],
+    [class*='凰家尚品'],[class*='huangjiashangpin'],
+    [class*='凤凰无线'],[class*='ifengwireless'],
+    [class*='精品有声'],[class*='jingpin'],[class*='好书精选'],[class*='haoshu'],
+    [class*='video'],[class*='Video'],[class*='media'],[class*='Media'],
+    [class*='player'],[class*='Player'],[class*='audio'],[class*='Audio'],
+    [class*='live'],[class*='Live'],[class*='stream'],[class*='Stream'],
+    [class*='video-box'],[class*='video-container'],[class*='video-wrap'],[class*='video-section'],
+    [class*='video-player'],[class*='video-area'],[class*='video-module'],[class*='video-block'],
+    [class*='video-content'],[class*='video-info'],[class*='video-desc'],[class*='video-description'],
+    [class*='video-list'],[class*='video-recommend'],[class*='video-related'],[class*='video-more'],
+    [class*='video-title'],[class*='video-time'],[class*='video-duration'],[class*='video-cover'],
+    [class*='video-play'],[class*='video-btn'],[class*='video-controls'],[class*='video-progress'],
+    [class*='video-volume'],[class*='video-fullscreen'],[class*='video-poster'],[class*='video-source'],
+    [class*='feprod'],[class*='ucms'],[class*='cmpp'],[class*='mcp'],
+    [class*='siteNav'],[class*='site-nav'],[class*='navList'],[class*='nav-list'],
+    [class*='menu'],[class*='Menu'],[class*='breadcrumb'],[class*='Breadcrumb'],
+    [class*='side'],[class*='Side'],[class*='aside'],[class*='Aside'],
+    [class*='widget'],[class*='Widget'],[class*='card'],[class*='Card'],
+    [class*='banner'],[class*='Banner'],
+    [class*='pop'],[class*='Pop'],[class*='modal'],[class*='Modal'],
+    [class*='float'],[class*='Float'],[class*='fixed'],[class*='Fixed'],
+    [class*='header_dIji1'],[class*='list_menu'],[class*='morehNew'],[class*='more_fkTmx'],
+    [class*='user_MOakj'],[class*='topAd_box'],[class*='search_bar'],[class*='logo_qL3eX'],
+    [class*='breadcrumbs'],[class*='space40'],[class*='space10'],[class*='info_FU6MT'],
+    [class*='infoboxLink'],[class*='face_ispqn'],[class*='follow_PAQV9'],[class*='timeBref'],
+    [class*='devide_eKaPV'],[class*='copyRight'],[class*='devide'],[class*='textTitle_FfG9x'],
+    [class*='bd_I3Yst'],[class*='browserview'],[class*='browse-view'],[class*='browseview'],
+    [class*='clickCount'],[class*='click-count'],
+    [class*='promotion'],[class*='campaign'],[class*='sponsored'],[class*='affiliate'],
+    [class*='extdd'],[class*='browser.360'],[class*='jd.com'],[class*='taobao'],
+    [class*='tmall'],[class*='1688'],[class*='jd.com'],[class*='pinduoduo'],[class*='douyin'],
+    [class*='kuaishou'],[class*='xiaohongshu'],[class*='weibo'],[class*='zhihu'],
+    [class*='toutiao'],[class*='bilibili'],[class*='iqiyi'],[class*='youku'],
+    [class*='tencent'],[class*='baidu'],[class*='sogou'],[class*='so.com'],
+    [class*='360.cn'],[class*='tajyt'],[class*='jnhuayibio'],[class*='ql.jnhuayibio'],
+    [class*='ucms'],[class*='cmpp'],[class*='mcp'],[class*='extdd1'],
+    [class*='faceV'],[class*='sina_CXYjB'],[class*='qqzone'],[class*='wechat_z-g8Z'],
+    [class*='电商'],[class*='购物'],[class*='商城'],[class*='优惠'],[class*='促销'],[class*='折扣'],
+    [class*='团购'],[class*='秒杀'],[class*='优惠券'],[class*='返利'],[class*='比价'],
+    [class*='京东'],[class*='淘宝'],[class*='天猫'],[class*='拼多多'],[class*='抖音商城'],
+    [class*='唯品会'],[class*='苏宁'],[class*='国美'],[class*='考拉'],[class*='网易严选'],
+    [class*='小红书'],[class*='得物'],[class*='蘑菇街'],[class*='美丽说'],[class*='聚美优品'],
+    [class*='京东商城'],[class*='淘宝特价'],[class*='天猫超市'],[class*='拼多多百亿'],
+    [class*='京东自营'],[class*='天猫国际'],[class*='淘宝直播'],[class*='京东直播'],
+    [class*='点进立减'],[class*='百亿补贴'],[class*='大牌底价'],[class*='限时特惠'],
+    [class*='超值优惠'],[class*='好物推荐'],[class*='买一送一'],[class*='满减活动'],
+    [class*='领券中心'],[class*='红包'],[class*='现金券'],[class*='新人专享'],
+    [class*='会员专享'],[class*='积分兑换'],[class*='购物车'],[class*='我的订单'],
+    [class*='商品详情'],[class*='商品列表'],[class*='商品推荐'],[class*='商品广告'],
+    [class*='广告推荐'],[class*='广告弹窗'],[class*='广告横幅'],[class*='广告位'],
+    [class*='native_ad'],[class*='nativeAd'],[class*='native_ad_container'],[class*='ad_slot'],
+    [class*='ad_unit'],[class*='ad_placement'],[class*='ad_section'],[class*='ad_banner'],
+    [class*='ad_card'],[class*='ad_widget'],[class*='ad_module'],[class*='ad_box'],
+    [class*='ad_iframe'],[class*='ad_script'],[class*='ad_content'],[class*='ad_area']
+
+# =============================================================
+# Markdown 后处理配置
+# =============================================================
+markdown_post:
+  normalize_markdown: true
+
+  prepend_hot_summary: true
+
+  nav_labels:
+    - 要闻
+    - 深度
+    - 直播
+    - 视频
+    - 时事
+    - 更多
+    - 凤凰
+    - 凤凰网
+    - 首页
+    - 关注
+    - 订阅
+    - 收藏
+    - 互动
+    - 推广
+    - 下载
+    - APP
+    - 客户端
+    - 二维码
+    - 国际
+    - 大陆
+    - 财经
+    - 科技
+    - 军事
+    - 娱乐
+    - 体育
+    - 文化
+    - 评论
+    - 图片
+    - 历史
+    - 旅游
+    - 健康
+    - 汽车
+    - 房产
+    - 时尚
+    - 教育
+    - 公益
+    - 城市
+    - 专题
+    - 博客
+    - 论坛
+    - 微博
+    - 微信
+    - 邮箱
+    - RSS
+    - 佛教
+    - 国学
+    - 数码
+    - 酒业
+    - 美食
+
+  drop_line_patterns:
+    - "互联网新闻信息服务许可证"
+    - "增值电信业务"
+    - "ICP备"
+    - "网安备"
+    - "查看更多"
+    - "扫码下载"
+    - "下载APP"
+    - "打开APP"
+    - "客户端"
+    - "二维码"
+    - "扫一扫"
+    - "官方微信"
+    - "官方微博"
+    - "上一篇"
+    - "下一篇"
+    - "返回首页"
+    - "相关阅读"
+    - "推荐阅读"
+    - "责任编辑"
+    - "图片编辑"
+    - "校对"
+    - "未经授权不得转载"
+    - "精品有声"
+    - "好书精选"
+    - "凤凰无线"
+    - "凰家尚品"
+    - "凤凰号"
+    - "凤凰网"
+    - "观察者网"
+    - "环球时报"
+    - "澎湃新闻"
+    - "新华社"
+    - "人民日报"
+    - "央视新闻"
+    - "来源："
+    - "推荐0"
+    - "Video Player"
+    - "Picture-in-Picture"
+    - "Fullscreen"
+    - "Unmute"
+    - "自动播放"
+    - "重播"
+    - "播放失败"
+    - "为您推荐"
+    - "算法反馈"
+    - "正文站内"
+    - "^推荐\\d+$"
+    - "^站内$"
+    - "凤凰卫视资讯台"
+    - "凤凰卫视"
+    - "来自香港"
+    - "下载客户端"
+    - "独家抢先看"
+    - "特别声明"
+    - "大风号"
+    - "^文 \\|"
+    - "^编辑 \\|"
+    - "^监制 \\|"
+    - "京东"
+    - "淘宝"
+    - "天猫"
+    - "拼多多"
+    - "抖音"
+    - "快手"
+    - "小红书"
+    - "唯品会"
+    - "苏宁"
+    - "国美"
+    - "考拉"
+    - "网易严选"
+    - "得物"
+    - "蘑菇街"
+    - "聚美优品"
+    - "京东商城"
+    - "淘宝特价"
+    - "天猫超市"
+    - "拼多多百亿"
+    - "京东自营"
+    - "天猫国际"
+    - "淘宝直播"
+    - "京东直播"
+    - "点进立减"
+    - "百亿补贴"
+    - "大牌底价"
+    - "限时特惠"
+    - "超值优惠"
+    - "好物推荐"
+    - "买一送一"
+    - "满减活动"
+    - "领券中心"
+    - "红包"
+    - "现金券"
+    - "新人专享"
+    - "会员专享"
+    - "积分兑换"
+    - "购物车"
+    - "我的订单"
+    - "商品详情"
+    - "商品列表"
+    - "商品推荐"
+    - "商品广告"
+    - "广告推荐"
+    - "广告弹窗"
+    - "广告横幅"
+    - "广告位"
+    - "native_ad"
+    - "nativeAd"
+    - "ad_slot"
+    - "ad_unit"
+    - "ad_placement"
+    - "ad_section"
+    - "ad_banner"
+    - "ad_card"
+    - "ad_widget"
+    - "ad_module"
+    - "ad_box"
+    - "ad_iframe"
+    - "^视频\\d+$"
+    - "^视频播放\\d+$"
+    - "^播放次数\\d+$"
+    - "^观看次数\\d+$"
+    - "^播放量\\d+$"
+    - "^观看量\\d+$"
+    - "^点赞\\d+$"
+    - "^评论\\d+$"
+    - "^分享\\d+$"
+    - "^收藏\\d+$"
+    - "^转发\\d+$"
+    - "^弹幕\\d+$"
+    - "^投币\\d+$"
+    - "^订阅\\d+$"
+    - "^关注\\d+$"
+    - "^粉丝\\d+$"
+    - "^播放"
+    - "^观看"
+    - "^视频"
+    - "^音频"
+    - "^直播"

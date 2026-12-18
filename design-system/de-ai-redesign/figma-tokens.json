@@ -1,0 +1,123 @@
+{
+  "$meta": {
+    "name": "热点发现平台 · 去AI化设计 Token",
+    "source": "design-system/de-ai-redesign/DESIGN_SPEC.md",
+    "compatibleWith": "Tokens Studio for Figma / Figma Variables",
+    "modes": ["light", "dark"]
+  },
+
+  "color": {
+    "primary":          { "value": "#2E5A47", "type": "color", "description": "主色·深森绿" },
+    "primary-hover":    { "value": "#244A3A", "type": "color" },
+    "secondary":        { "value": "#3E7A63", "type": "color", "description": "辅助绿" },
+    "cta":              { "value": "#C2683F", "type": "color", "description": "强调·赤陶橙" },
+    "cta-hover":        { "value": "#A9572F", "type": "color" },
+    "background":       { "value": "#FAF7F2", "type": "color", "description": "纸感米白背景" },
+    "surface":          { "value": "#FFFFFF", "type": "color", "description": "卡片/浮层" },
+    "surface-subtle":   { "value": "#F2EDE4", "type": "color", "description": "次级表面" },
+    "text":             { "value": "#1E2A24", "type": "color" },
+    "text-secondary":   { "value": "#5A665E", "type": "color" },
+    "text-muted":       { "value": "#8A938B", "type": "color" },
+    "border":           { "value": "#E4DDD0", "type": "color", "description": "暖米灰边框/分隔线" },
+    "success":          { "value": "#4F8A6B", "type": "color" },
+    "warning":          { "value": "#D9A441", "type": "color" },
+    "error":            { "value": "#B5483A", "type": "color" },
+    "info":             { "value": "#3E7A63", "type": "color" }
+  },
+
+  "color.dark": {
+    "primary":        { "value": "#5E9B82", "type": "color" },
+    "cta":            { "value": "#D98A5E", "type": "color" },
+    "background":     { "value": "#16201B", "type": "color" },
+    "surface":        { "value": "#1F2A24", "type": "color" },
+    "surface-subtle": { "value": "#26332B", "type": "color" },
+    "text":           { "value": "#F1EDE4", "type": "color" },
+    "text-secondary": { "value": "#C2C9C2", "type": "color" },
+    "text-muted":     { "value": "#8A938B", "type": "color" },
+    "border":         { "value": "#33423A", "type": "color" }
+  },
+
+  "color.platform": {
+    "weibo":   { "value": "#C0392B", "type": "color" },
+    "weibo-bg":   { "value": "rgba(192,57,43,0.10)", "type": "color" },
+    "zhihu":   { "value": "#1F6FB2", "type": "color" },
+    "zhihu-bg":   { "value": "rgba(31,111,178,0.10)", "type": "color" },
+    "toutiao": { "value": "#B23A2E", "type": "color" },
+    "toutiao-bg": { "value": "rgba(178,58,46,0.10)", "type": "color" },
+    "douyin":  { "value": "#2E5A47", "type": "color" },
+    "douyin-bg":  { "value": "rgba(46,90,71,0.08)", "type": "color" },
+    "bilibili":{ "value": "#C25C82", "type": "color" },
+    "bilibili-bg":{ "value": "rgba(194,92,130,0.10)", "type": "color" }
+  },
+
+  "color.heat": {
+    "low":  { "value": "#4F8A6B", "type": "color" },
+    "mid":  { "value": "#D9A441", "type": "color" },
+    "high": { "value": "#B5483A", "type": "color" }
+  },
+
+  "fontFamilies": {
+    "heading": { "value": "Noto Serif SC", "type": "fontFamilies", "description": "标题·思源宋体" },
+    "body":    { "value": "Source Han Sans SC, Inter", "type": "fontFamilies", "description": "正文·思源黑体/Inter" },
+    "code":    { "value": "JetBrains Mono, Fira Code, monospace", "type": "fontFamilies" }
+  },
+
+  "fontSizes": {
+    "h1": { "value": "28px", "type": "fontSizes" },
+    "h2": { "value": "22px", "type": "fontSizes" },
+    "h3": { "value": "18px", "type": "fontSizes" },
+    "body": { "value": "14px", "type": "fontSizes" },
+    "caption": { "value": "12px", "type": "fontSizes" }
+  },
+
+  "fontWeights": {
+    "regular": { "value": "400", "type": "fontWeights" },
+    "medium":  { "value": "500", "type": "fontWeights" },
+    "semibold":{ "value": "600", "type": "fontWeights" },
+    "bold":    { "value": "700", "type": "fontWeights" }
+  },
+
+  "lineHeights": {
+    "heading": { "value": "1.25", "type": "lineHeights" },
+    "body":    { "value": "1.7",  "type": "lineHeights" }
+  },
+
+  "spacing": {
+    "xs":  { "value": "4px",  "type": "spacing" },
+    "sm":  { "value": "8px",  "type": "spacing" },
+    "md":  { "value": "12px", "type": "spacing" },
+    "lg":  { "value": "16px", "type": "spacing" },
+    "xl":  { "value": "24px", "type": "spacing" },
+    "2xl": { "value": "32px", "type": "spacing" },
+    "3xl": { "value": "48px", "type": "spacing" },
+    "4xl": { "value": "64px", "type": "spacing" }
+  },
+
+  "radius": {
+    "sm":  { "value": "8px",  "type": "borderRadius" },
+    "md":  { "value": "12px", "type": "borderRadius" },
+    "lg":  { "value": "16px", "type": "borderRadius" },
+    "xl":  { "value": "20px", "type": "borderRadius" },
+    "pill":{ "value": "999px","type": "borderRadius" }
+  },
+
+  "shadow": {
+    "card": { "value": "0 2px 8px rgba(46,90,71,0.06)", "type": "boxShadow" },
+    "soft": { "value": "0 4px 16px rgba(46,90,71,0.08)", "type": "boxShadow" },
+    "pop":  { "value": "0 8px 28px rgba(46,90,71,0.12)", "type": "boxShadow" },
+    "dark": { "value": "0 2px 12px rgba(0,0,0,0.35)", "type": "boxShadow" }
+  },
+
+  "dimension": {
+    "header-height": { "value": "64px", "type": "dimension" },
+    "sider-width":   { "value": "260px","type": "dimension" },
+    "content-max":   { "value": "1280px","type": "dimension" },
+    "control-height":{ "value": "40px", "type": "dimension" }
+  },
+
+  "motion": {
+    "fast":  { "value": "150ms", "type": "duration" },
+    "base":  { "value": "200ms", "type": "duration" },
+    "easing":{ "value": "cubic-bezier(0.4, 0, 0.2, 1)", "type": "cubicBezier" }
+  }
+}
