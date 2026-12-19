@@ -1,0 +1,11 @@
+# Third-party snapshot: keep upstream files untouched; relax style rules only.
+extends: default
+
+rules:
+  line-length: disable
+  new-lines: disable
+  new-line-at-end-of-file: disable
+  document-start: disable
+  truthy: disable
+  trailing-spaces: disable
+  commas: disable

@@ -1,0 +1,18 @@
+# yamllint config for the hotspot project.
+# Vendored third-party source snapshots (crawl4ai/, trendRadar/, we-mp-rss/) keep
+# their upstream formatting (CRLF, long lines, ...); relax the style rules they trip.
+extends: default
+
+ignore: |
+  trendRadar/
+  we-mp-rss/
+
+rules:
+  line-length: disable
+  new-lines: disable
+  new-line-at-end-of-file: disable
+  document-start: disable
+  truthy: disable
+  trailing-spaces: disable
+  comments-indentation: disable
+  commas: disable

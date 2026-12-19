@@ -11,8 +11,10 @@
 （platform_id=wechat）；本模块在抓取尚未部署 / 失败回退时，把 we-mp-rss
 的原文直接写入热点库，保证热路径始终有保真数据。
 """
+
 from __future__ import annotations
 
+import logging
 import os
 import sqlite3
 from typing import Iterable, Optional
@@ -20,6 +22,8 @@ from typing import Iterable, Optional
 from hot_content_bridge.config import BridgeConfig
 from hot_content_bridge.models import CrawlOutcome
 from hot_content_bridge.storage import content_sha256, upsert_crawl_result
+
+logger = logging.getLogger(__name__)
 
 _RSS_DB_PATH = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -29,8 +33,7 @@ _RSS_DB_PATH = os.path.join(
 )
 
 
-def _iter_rss_articles(conn: sqlite3.Connection, mp_id: Optional[str], limit: Optional[int],
-                       require_content: bool = True, exclude_url_norms: set | None = None):
+def _iter_rss_articles(conn: sqlite3.Connection, mp_id: Optional[str], limit: Optional[int], require_content: bool = True, exclude_url_norms: set | None = None):
     """从 we-mp-rss 读取文章。
 
     Args:
@@ -46,28 +49,20 @@ def _iter_rss_articles(conn: sqlite3.Connection, mp_id: Optional[str], limit: Op
         # 容错：feed.url 可能是纯数字 id 或带 MP_WXS_ 前缀，we-mp-rss 内部统一加前缀存储
         if require_content:
             cur.execute(
-                "SELECT id, title, url, content FROM articles "
-                "WHERE (mp_id=? OR mp_id LIKE ?) AND content IS NOT NULL AND content!='' "
-                "ORDER BY id",
+                "SELECT id, title, url, content FROM articles WHERE (mp_id=? OR mp_id LIKE ?) AND content IS NOT NULL AND content!='' ORDER BY id",
                 (mp_id, f"%{mp_id}%"),
             )
         else:
             # 补抓模式：也包含无正文的文章
             cur.execute(
-                "SELECT id, title, url, COALESCE(content,'') as content FROM articles "
-                "WHERE (mp_id=? OR mp_id LIKE ?) ORDER BY id",
+                "SELECT id, title, url, COALESCE(content,'') as content FROM articles WHERE (mp_id=? OR mp_id LIKE ?) ORDER BY id",
                 (mp_id, f"%{mp_id}%"),
             )
     else:
         if require_content:
-            cur.execute(
-                "SELECT id, title, url, content FROM articles "
-                "WHERE content IS NOT NULL AND content!='' ORDER BY id"
-            )
+            cur.execute("SELECT id, title, url, content FROM articles WHERE content IS NOT NULL AND content!='' ORDER BY id")
         else:
-            cur.execute(
-                "SELECT id, title, url, COALESCE(content,'') as content FROM articles ORDER BY id"
-            )
+            cur.execute("SELECT id, title, url, COALESCE(content,'') as content FROM articles ORDER BY id")
     rows = cur.fetchall()
     if limit is not None:
         rows = rows[:limit]
@@ -101,8 +96,7 @@ def seed_wechat_from_rss(
     cfg = cfg or BridgeConfig.load()
     conn = sqlite3.connect(rss_db_path)
     try:
-        rows = _iter_rss_articles(conn, mp_id, limit, require_content=True,
-                                  exclude_url_norms=exclude_url_norms)
+        rows = _iter_rss_articles(conn, mp_id, limit, require_content=True, exclude_url_norms=exclude_url_norms)
     finally:
         conn.close()
 
@@ -154,10 +148,7 @@ def seed_wechat_missing_content(
     try:
         conn.row_factory = sqlite3.Row
         cur = conn.cursor()
-        cur.execute(
-            "SELECT id, title, url, COALESCE(content,'') as content FROM articles "
-            "WHERE content IS NULL OR content = '' ORDER BY id"
-        )
+        cur.execute("SELECT id, title, url, COALESCE(content,'') as content FROM articles WHERE content IS NULL OR content = '' ORDER BY id")
         missing_rows = cur.fetchall()
     finally:
         conn.close()

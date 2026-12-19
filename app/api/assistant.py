@@ -1,4 +1,3 @@
-# coding=utf-8
 """
 智能助手 API 路由
 
@@ -7,7 +6,8 @@
 """
 
 import logging
-from typing import Dict, Any, Optional, List
+from typing import Any
+
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -19,38 +19,45 @@ router = APIRouter()
 
 # ========== 请求/响应模型 ==========
 
+
 class ChatMessage(BaseModel):
     """聊天消息模型"""
+
     role: str = Field(..., description="角色: user | assistant | system")
     content: str = Field(..., description="消息内容")
-    tool_calls: Optional[List[Dict[str, Any]]] = Field(None, description="工具调用列表")
-    tool_call_id: Optional[str] = Field(None, description="工具调用ID（用于工具结果消息）")
+    tool_calls: list[dict[str, Any]] | None = Field(None, description="工具调用列表")
+    tool_call_id: str | None = Field(None, description="工具调用ID（用于工具结果消息）")
 
 
 class ChatRequest(BaseModel):
     """聊天请求模型"""
+
     message: str = Field(..., description="用户消息")
-    session_id: Optional[str] = Field(None, description="会话ID（用于多轮对话）")
+    session_id: str | None = Field(None, description="会话ID（用于多轮对话）")
     stream: bool = Field(False, description="是否使用流式响应")
-    tools: Optional[List[str]] = Field(None, description="允许使用的工具列表（空=全部）")
+    tools: list[str] | None = Field(None, description="允许使用的工具列表（空=全部）")
 
 
 class ToolInvokeRequest(BaseModel):
     """工具调用请求模型"""
-    arguments: Dict[str, Any] = Field(..., description="工具参数")
+
+    arguments: dict[str, Any] = Field(..., description="工具参数")
 
 
 class ClearHistoryRequest(BaseModel):
     """清除历史请求模型"""
-    session_id: Optional[str] = Field(None, description="会话ID（不填则清除所有）")
+
+    session_id: str | None = Field(None, description="会话ID（不填则清除所有）")
 
 
 class BatchDeleteSessionsRequest(BaseModel):
     """批量删除会话请求模型"""
-    session_ids: List[str] = Field(..., description="待删除的会话ID列表")
+
+    session_ids: list[str] = Field(..., description="待删除的会话ID列表")
 
 
 # ========== API 端点 ==========
+
 
 @router.post("/assistant/chat")
 async def chat(request: ChatRequest):
@@ -101,12 +108,12 @@ async def chat(request: ChatRequest):
 
     except Exception as e:
         logger.error(f"对话处理失败: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"内部错误: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"内部错误: {str(e)}") from e
 
 
 @router.get("/assistant/history")
 async def get_chat_history(
-    session_id: Optional[str] = Query(None, description="会话ID"),
+    session_id: str | None = Query(None, description="会话ID"),
     limit: int = Query(50, description="返回条数限制"),
     offset: int = Query(0, description="偏移量"),
 ):
@@ -142,7 +149,7 @@ async def get_chat_history(
 
     except Exception as e:
         logger.error(f"获取历史记录失败: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"内部错误: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"内部错误: {str(e)}") from e
 
 
 @router.post("/assistant/history/clear")
@@ -172,7 +179,7 @@ async def clear_chat_history(request: ClearHistoryRequest):
 
     except Exception as e:
         logger.error(f"清除历史记录失败: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"内部错误: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"内部错误: {str(e)}") from e
 
 
 @router.get("/assistant/tools")
@@ -199,7 +206,7 @@ async def list_tools():
 
     except Exception as e:
         logger.error(f"获取工具列表失败: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"内部错误: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"内部错误: {str(e)}") from e
 
 
 @router.post("/assistant/tools/{tool_name}/invoke")
@@ -231,7 +238,7 @@ async def invoke_tool(tool_name: str, request: ToolInvokeRequest):
 
     except Exception as e:
         logger.error(f"工具调用失败: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"内部错误: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"内部错误: {str(e)}") from e
 
 
 @router.get("/assistant/sessions")
@@ -258,7 +265,7 @@ async def list_sessions(
 
     except Exception as e:
         logger.error(f"获取会话列表失败: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"内部错误: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"内部错误: {str(e)}") from e
 
 
 @router.delete("/assistant/sessions/{session_id}")
@@ -290,7 +297,7 @@ async def delete_session(session_id: str):
         raise
     except Exception as e:
         logger.error(f"删除会话失败: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"内部错误: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"内部错误: {str(e)}") from e
 
 
 @router.post("/assistant/sessions/batch-delete")
@@ -320,7 +327,7 @@ async def delete_sessions_batch(request: BatchDeleteSessionsRequest):
 
     except Exception as e:
         logger.error(f"批量删除会话失败: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"内部错误: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"内部错误: {str(e)}") from e
 
 
 @router.get("/assistant/config")
@@ -341,10 +348,10 @@ async def get_assistant_config():
             "available_tools": [t["name"] for t in tools],
             "features": [
                 "multi_turn_dialogue",  # 多轮对话
-                "tool_calling",         # 工具调用
-                "streaming_response",   # 流式响应
+                "tool_calling",  # 工具调用
+                "streaming_response",  # 流式响应
                 "history_persistence",  # 历史持久化
-                "markdown_rendering",   # Markdown 渲染
+                "markdown_rendering",  # Markdown 渲染
             ],
             "version": "1.0.0",
         }
@@ -356,7 +363,7 @@ async def get_assistant_config():
 
     except Exception as e:
         logger.error(f"获取配置失败: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"内部错误: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"内部错误: {str(e)}") from e
 
 
 def _get_system_prompt() -> str:

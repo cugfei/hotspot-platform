@@ -1,0 +1,15 @@
+# Gitleaks 项目配置
+# [extend] useDefault = true 继承 gitleaks 默认规则
+# 白名单仅针对第三方快照仓库(crawl4ai / we-mp-rss)自带的文档示例与构建产物，
+# 以及前端公开嵌入 token（该文件本身即浏览器可见内容）。
+# 正则不锚定行首，以同时匹配相对/绝对路径形态（gitleaks --no-git 模式）。
+[extend]
+useDefault = true
+
+[allowlist]
+description = "第三方快照文档示例与公开前端嵌入 token（非真实凭据）"
+paths = [
+    '''crawl4ai/''',
+    '''we-mp-rss/''',
+    '''web/frontend/public/maxkb-floating\.js''',
+]

@@ -98,3 +98,7 @@ crawl4ai = { workspace = true }
 dev = [
     "crawl4ai",
 ]
+
+[tool.ruff]
+# Vendored snapshot: keep upstream style; suppress lint-style findings locally.
+lint.ignore = ["ALL"]

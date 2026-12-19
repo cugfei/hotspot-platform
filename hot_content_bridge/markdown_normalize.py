@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import re
-from typing import List, Optional
+from typing import Iterable, List, Optional
 
 from hot_content_bridge.markdown_post import _DECOR_IMG_URL, _is_video_cover, _JUNK_IMG_ALT
 
@@ -33,9 +33,18 @@ _INLINE_MARK_STRIP = re.compile(r"[*_`~]")
 #      它们在不同平台正文里独立成行的可能性更高，误识别风险大。若确有平台需要，
 #      通过 platform_rules/<id>.yaml 的 markdown_post.section_labels 注入（仅该平台生效）。
 SECTION_LABEL_HIGH_CONF = (
-    "宏观新闻", "行业新闻", "公司新闻", "市场新闻",
-    "环球市场", "全球市场",
-    "美股资讯", "港股资讯", "A股资讯", "期货资讯", "外汇资讯", "债券资讯",
+    "宏观新闻",
+    "行业新闻",
+    "公司新闻",
+    "市场新闻",
+    "环球市场",
+    "全球市场",
+    "美股资讯",
+    "港股资讯",
+    "A股资讯",
+    "期货资讯",
+    "外汇资讯",
+    "债券资讯",
 )
 _SECTION_LABEL_RE = re.compile("^(" + "|".join(SECTION_LABEL_HIGH_CONF) + ")$")
 
@@ -232,15 +241,93 @@ def _split_glued_images(line: str) -> List[str]:
 
 # 常见代码语言标识（用于识别 crawl4ai 错误放到代码首行的语言标签）
 _KNOWN_LANGS = {
-    "text", "plaintext", "txt", "bash", "sh", "shell", "zsh", "powershell", "cmd", "batch",
-    "python", "py", "python3", "ipython", "ruby", "rb", "perl", "php", "go", "rust", "rs",
-    "javascript", "js", "typescript", "ts", "jsx", "tsx", "node", "nodejs",
-    "java", "kotlin", "scala", "c", "cpp", "c++", "cc", "csharp", "cs", "objectivec", "swift",
-    "html", "xml", "vue", "svelte", "css", "scss", "less", "json", "yaml", "yml", "toml",
-    "ini", "cfg", "conf", "properties", "sql", "mysql", "postgresql", "sqlite", "mongodb", "redis",
-    "markdown", "md", "latex", "tex", "dockerfile", "docker", "makefile", "cmake", "gradle",
-    "protobuf", "graphql", "r", "matlab", "lua", "dart", "groovy", "vim", "diff", "patch",
-    "git", "http", "nginx", "apache", "go-mod", "go.sum", "env",
+    "text",
+    "plaintext",
+    "txt",
+    "bash",
+    "sh",
+    "shell",
+    "zsh",
+    "powershell",
+    "cmd",
+    "batch",
+    "python",
+    "py",
+    "python3",
+    "ipython",
+    "ruby",
+    "rb",
+    "perl",
+    "php",
+    "go",
+    "rust",
+    "rs",
+    "javascript",
+    "js",
+    "typescript",
+    "ts",
+    "jsx",
+    "tsx",
+    "node",
+    "nodejs",
+    "java",
+    "kotlin",
+    "scala",
+    "c",
+    "cpp",
+    "c++",
+    "cc",
+    "csharp",
+    "cs",
+    "objectivec",
+    "swift",
+    "html",
+    "xml",
+    "vue",
+    "svelte",
+    "css",
+    "scss",
+    "less",
+    "json",
+    "yaml",
+    "yml",
+    "toml",
+    "ini",
+    "cfg",
+    "conf",
+    "properties",
+    "sql",
+    "mysql",
+    "postgresql",
+    "sqlite",
+    "mongodb",
+    "redis",
+    "markdown",
+    "md",
+    "latex",
+    "tex",
+    "dockerfile",
+    "docker",
+    "makefile",
+    "cmake",
+    "gradle",
+    "protobuf",
+    "graphql",
+    "r",
+    "matlab",
+    "lua",
+    "dart",
+    "groovy",
+    "vim",
+    "diff",
+    "patch",
+    "git",
+    "http",
+    "nginx",
+    "apache",
+    "go-mod",
+    "go.sum",
+    "env",
 }
 
 
@@ -255,7 +342,15 @@ def _is_code_lang_hint(s: str) -> bool:
 
 # 代码块内偶尔夹带的 UI 文案（来自「复制代码 / 代码解读」等按钮），需剔除
 _CODE_UI_NOISE = {
-    "代码解读", "复制代码", "复制", "运行代码", "展开", "收起", "run", "copy", "copy code",
+    "代码解读",
+    "复制代码",
+    "复制",
+    "运行代码",
+    "展开",
+    "收起",
+    "run",
+    "copy",
+    "copy code",
 }
 
 
@@ -301,7 +396,7 @@ def normalize_markdown(
                 if l.strip():
                     if _is_code_lang_hint(l.strip()):
                         fence = "```" + l.strip()
-                        buf = buf[i + 1:]
+                        buf = buf[i + 1 :]
                     break
         # 过滤代码块内偶发的 UI 文案行（「复制代码 / 代码解读」等）
         body_lines = [l for l in buf if not _is_code_ui_noise(l.strip())]
@@ -380,11 +475,7 @@ def normalize_markdown(
         im = _IMG.match(stripped)
         if im:
             alt, url = im.group(1).strip() or "配图", im.group(2).strip()
-            if (
-                url.startswith("data:image")
-                or (not _is_video_cover(alt) and _JUNK_IMG_ALT.search(alt))
-                or (not _is_video_cover(alt) and _DECOR_IMG_URL.search(url))
-            ):
+            if url.startswith("data:image") or (not _is_video_cover(alt) and _JUNK_IMG_ALT.search(alt)) or (not _is_video_cover(alt) and _DECOR_IMG_URL.search(url)):
                 continue
             if out and out[-1] != "":
                 out.append("")
@@ -412,25 +503,14 @@ def normalize_markdown(
         # 用剥离 markdown 行内标记（* _ ` ~）后的纯文本判断末尾标点，
         # 避免加粗 `**` 标记干扰（如 `**丞相：**` 末字符是 `*` 而非冒号）
         prev_plain = _INLINE_MARK_STRIP.sub("", prev_stripped)
-        prev_ends_punct = bool(prev_plain) and bool(
-            re.search(r"[。！？；：.!?…]\s*$", prev_plain)
-        )
+        prev_ends_punct = bool(prev_plain) and bool(re.search(r"[。！？；：.!?…]\s*$", prev_plain))
         # 上一行以栏尾词结尾（关注/赞/收藏等）→ 视为独立行，不与下一行合并
-        prev_ends_chrome = prev_plain.endswith(
-            ("关注", "赞", "收藏", "分享", "评论", "举报")
-        )
-        prev_is_struct = bool(prev_stripped) and (
-            _HEADING.match(prev_stripped)
-            or _LIST_BULLET.match(prev_stripped)
-            or _IMG.match(prev_stripped)
-            or prev_stripped.startswith(">")
-        )
+        prev_ends_chrome = prev_plain.endswith(("关注", "赞", "收藏", "分享", "评论", "举报"))
+        prev_is_struct = bool(prev_stripped) and (_HEADING.match(prev_stripped) or _LIST_BULLET.match(prev_stripped) or _IMG.match(prev_stripped) or prev_stripped.startswith(">"))
         # 段首加粗引导词（`**Xxx：**`）：公众号/微信/新闻类原文里引导词与引语同段，
         # 强制与下一段合并，保留加粗标记与正文同段（修复原文内联格式）
         prev_is_bold_lead = bool(prev_stripped) and bool(_BOLD_LEAD_RE.match(prev_stripped))
-        cur_ends_punct = bool(stripped) and bool(
-            re.search(r"[。！？；：.!?…]\s*$", stripped)
-        )
+        cur_ends_punct = bool(stripped) and bool(re.search(r"[。！？；：.!?…]\s*$", stripped))
         # 续行判断：
         #  (a) 上一行不以句末标点结束 → 被硬换行截断的同一段，并入；
         #  (b) 上一行虽以标点结束但很短(<60字) 且当前行也不以标点结束
@@ -442,21 +522,13 @@ def normalize_markdown(
             and not prev_ends_chrome
             and not stripped.startswith(">")
             and len(prev_stripped) < 200
-            and (
-                not prev_ends_punct
-                or prev_is_bold_lead
-                or (not cur_ends_punct and len(prev_stripped) < 60)
-            )
+            and (not prev_ends_punct or prev_is_bold_lead or (not cur_ends_punct and len(prev_stripped) < 60))
         )
         if merge_continuation:
             # 段首加粗引导词 `**Xxx：**` 与正文合并：插入全角空格 \u3000 让 closing `**`
             # 与正文中文字符之间有标点/空白边界（GFM flanking delimiter 规则），
             # 否则 markdown 解析器会拒绝识别加粗闭合，渲染成字面 `**...**` 文本
-            if (
-                prev_is_bold_lead
-                and stripped
-                and not stripped.startswith((" ", "\u3000", "\n", ">"))
-            ):
+            if prev_is_bold_lead and stripped and not stripped.startswith((" ", "\u3000", "\n", ">")):
                 out[-1] = prev_stripped + "\u3000" + stripped
             else:
                 out[-1] = prev_stripped + stripped

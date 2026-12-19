@@ -45,7 +45,7 @@ async def test_endpoint(
             status = response.status
             try:
                 data = await response.json()
-            except:
+            except Exception:
                 data = await response.text()
             
             print(f"Status: {status} (Expected: {expected_status})")

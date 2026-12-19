@@ -21,7 +21,7 @@ jobs:
         run: |
           curl -fSs -X POST "${{ secrets.GOOGLE_SCRIPT_ENDPOINT }}" \
             -H 'Content-Type: application/json' \
-            -d '{"url":"${{ github.event.sender.html_url }}"}'
+            -d '{"url":"${{ github.event.sender.html_url }}"}'  # zizmor: ignore[template-injection]
       - name: Set webhook based on event type
         id: set-webhook
         run: |
@@ -34,7 +34,7 @@ jobs:
           fi
 
       - name: Discord Notification
-        uses: Ilshidur/action-discord@master
+        uses: Ilshidur/action-discord@master  # zizmor: ignore[unpinned-uses]
         env:
           DISCORD_WEBHOOK: ${{ steps.set-webhook.outputs.webhook }}
         with:

@@ -8,6 +8,7 @@ MCP 工具集成框架 - 遵循 MCP (Model Context Protocol) 规范
 
 import logging
 import json
+import os
 import uuid
 from typing import Dict, Any, List, Optional, Callable, Awaitable
 from dataclasses import dataclass, field
@@ -19,6 +20,7 @@ logger = logging.getLogger(__name__)
 
 class ToolStatus(str, Enum):
     """工具状态枚举"""
+
     ACTIVE = "active"
     INACTIVE = "inactive"
     ERROR = "error"
@@ -30,6 +32,7 @@ class ToolParameter:
 
     遵循 JSON Schema 规范，用于描述工具的输入参数。
     """
+
     name: str
     type: str  # string, number, boolean, array, object
     description: str = ""
@@ -45,6 +48,7 @@ class MCPTool:
 
     包含工具的元信息、参数 schema 和执行函数。
     """
+
     name: str
     description: str
     parameters: List[ToolParameter] = field(default_factory=list)
@@ -106,10 +110,10 @@ class MCPToolRegistry:
     采用单例模式，全局共享工具实例。
     """
 
-    _instance: Optional['MCPToolRegistry'] = None
+    _instance: Optional["MCPToolRegistry"] = None
     _tools: Dict[str, MCPTool] = {}
 
-    def __new__(cls) -> 'MCPToolRegistry':
+    def __new__(cls) -> "MCPToolRegistry":
         """单例模式实现"""
         if cls._instance is None:
             cls._instance = super().__new__(cls)
@@ -349,19 +353,15 @@ class MCPToolRegistry:
                         if expected_type == "string":
                             value = str(value)
                         elif expected_type == "number":
-                            value = float(value) if '.' in str(value) else int(value)
+                            value = float(value) if "." in str(value) else int(value)
                         elif expected_type == "boolean":
                             value = bool(value)
                     except (ValueError, TypeError):
-                        errors.append(
-                            f"参数 '{param.name}' 类型错误: 期望 {expected_type}, 实际 {actual_type}"
-                        )
+                        errors.append(f"参数 '{param.name}' 类型错误: 期望 {expected_type}, 实际 {actual_type}")
 
             # 枚举值检查
             if param.enum and value is not None and value not in param.enum:
-                errors.append(
-                    f"参数 '{param.name}' 值不在允许范围内: {param.enum}"
-                )
+                errors.append(f"参数 '{param.name}' 值不在允许范围内: {param.enum}")
 
             validated[param.name] = value
 
@@ -420,206 +420,220 @@ def register_builtin_tools():
     )
 
     # 1. 搜索热榜
-    registry.register_tool(MCPTool(
-        name="search_hotspots",
-        description="搜索热榜数据，支持按日期、平台、关键词过滤",
-        parameters=[
-            ToolParameter(
-                name="date",
-                type="string",
-                description="查询日期 (YYYY-MM-DD)，不填则获取最新",
-                required=False,
-            ),
-            ToolParameter(
-                name="platform",
-                type="string",
-                description="平台ID筛选 (如 baidu, weibo, zhihu)",
-                required=False,
-            ),
-            ToolParameter(
-                name="keyword",
-                type="string",
-                description="关键词搜索",
-                required=False,
-            ),
-            ToolParameter(
-                name="limit",
-                type="number",
-                description="返回数量限制 (默认50)",
-                required=False,
-                default=50,
-            ),
-        ],
-        handler=search_hotspots_handler,
-        tags=["hotspots", "search", "read"],
-    ))
+    registry.register_tool(
+        MCPTool(
+            name="search_hotspots",
+            description="搜索热榜数据，支持按日期、平台、关键词过滤",
+            parameters=[
+                ToolParameter(
+                    name="date",
+                    type="string",
+                    description="查询日期 (YYYY-MM-DD)，不填则获取最新",
+                    required=False,
+                ),
+                ToolParameter(
+                    name="platform",
+                    type="string",
+                    description="平台ID筛选 (如 baidu, weibo, zhihu)",
+                    required=False,
+                ),
+                ToolParameter(
+                    name="keyword",
+                    type="string",
+                    description="关键词搜索",
+                    required=False,
+                ),
+                ToolParameter(
+                    name="limit",
+                    type="number",
+                    description="返回数量限制 (默认50)",
+                    required=False,
+                    default=50,
+                ),
+            ],
+            handler=search_hotspots_handler,
+            tags=["hotspots", "search", "read"],
+        )
+    )
 
     # 2. 获取文章详情
-    registry.register_tool(MCPTool(
-        name="get_article_detail",
-        description="获取指定文章的详细内容",
-        parameters=[
-            ToolParameter(
-                name="article_id",
-                type="string",
-                description="文章ID",
-                required=True,
-            ),
-        ],
-        handler=get_article_detail_handler,
-        tags=["articles", "read", "detail"],
-    ))
+    registry.register_tool(
+        MCPTool(
+            name="get_article_detail",
+            description="获取指定文章的详细内容",
+            parameters=[
+                ToolParameter(
+                    name="article_id",
+                    type="string",
+                    description="文章ID",
+                    required=True,
+                ),
+            ],
+            handler=get_article_detail_handler,
+            tags=["articles", "read", "detail"],
+        )
+    )
 
     # 3. 获取热门关键词
-    registry.register_tool(MCPTool(
-        name="get_trending_keywords",
-        description="获取当前热门关键词和趋势",
-        parameters=[
-            ToolParameter(
-                name="date",
-                type="string",
-                description="查询日期 (YYYY-MM-DD)",
-                required=False,
-            ),
-            ToolParameter(
-                name="limit",
-                type="number",
-                description="返回数量限制 (默认20)",
-                required=False,
-                default=20,
-            ),
-        ],
-        handler=get_trending_keywords_handler,
-        tags=["keywords", "trends", "analysis"],
-    ))
+    registry.register_tool(
+        MCPTool(
+            name="get_trending_keywords",
+            description="获取当前热门关键词和趋势",
+            parameters=[
+                ToolParameter(
+                    name="date",
+                    type="string",
+                    description="查询日期 (YYYY-MM-DD)",
+                    required=False,
+                ),
+                ToolParameter(
+                    name="limit",
+                    type="number",
+                    description="返回数量限制 (默认20)",
+                    required=False,
+                    default=20,
+                ),
+            ],
+            handler=get_trending_keywords_handler,
+            tags=["keywords", "trends", "analysis"],
+        )
+    )
 
     # 4. 获取平台统计
-    registry.register_tool(MCPTool(
-        name="get_platform_stats",
-        description="获取平台整体统计数据",
-        parameters=[
-            ToolParameter(
-                name="date_range",
-                type="string",
-                description="日期范围 (如 '2024-01-01,2024-01-07')",
-                required=False,
-            ),
-        ],
-        handler=get_platform_stats_handler,
-        tags=["stats", "analytics", "overview"],
-    ))
+    registry.register_tool(
+        MCPTool(
+            name="get_platform_stats",
+            description="获取平台整体统计数据",
+            parameters=[
+                ToolParameter(
+                    name="date_range",
+                    type="string",
+                    description="日期范围 (如 '2024-01-01,2024-01-07')",
+                    required=False,
+                ),
+            ],
+            handler=get_platform_stats_handler,
+            tags=["stats", "analytics", "overview"],
+        )
+    )
 
     # 5. 知识库语义检索
-    registry.register_tool(MCPTool(
-        name="knowledge_search",
-        description=(
-            "基于项目知识库（热点/文章数据）的语义检索，用于回答知识类、事实类问题。"
-            "当用户询问文章内容、事件详情、数据解读，或包含"
-            "'是什么/为什么/怎么/如何/介绍/总结/分析/资料/根据/这篇/那篇/影响/区别'等意图时使用。"
-        ),
-        parameters=[
-            ToolParameter(
-                name="query",
-                type="string",
-                description="用户的检索问题",
-                required=True,
+    registry.register_tool(
+        MCPTool(
+            name="knowledge_search",
+            description=(
+                "基于项目知识库（热点/文章数据）的语义检索，用于回答知识类、事实类问题。"
+                "当用户询问文章内容、事件详情、数据解读，或包含"
+                "'是什么/为什么/怎么/如何/介绍/总结/分析/资料/根据/这篇/那篇/影响/区别'等意图时使用。"
             ),
-            ToolParameter(
-                name="top_k",
-                type="number",
-                description="返回相关片段数量（默认5）",
-                required=False,
-                default=5,
-            ),
-            ToolParameter(
-                name="source",
-                type="string",
-                description="来源过滤：指定公众号名或平台名时，仅返回该来源的原文分块（用于精准限定检索范围）",
-                required=False,
-            ),
-            ToolParameter(
-                name="date_start",
-                type="string",
-                description="日期过滤起始（YYYY-MM-DD），仅返回该日期及之后的原文分块（用于「今天/今日/昨日」等）",
-                required=False,
-            ),
-            ToolParameter(
-                name="date_end",
-                type="string",
-                description="日期过滤截止（YYYY-MM-DD），仅返回该日期及之前的原文分块",
-                required=False,
-            ),
-            ToolParameter(
-                name="source_type",
-                type="string",
-                description="来源类型过滤：wechat（公众号）/ platform（平台热榜）/ hotspot（热榜快照）/ rss（RSS）/ featured（精选文章）/ analysis（AI 分析）",
-                required=False,
-            ),
-            ToolParameter(
-                name="sort_by",
-                type="string",
-                description="排序方式：relevance（默认，按向量相似度）或 heat（按综合热度分 heat_score 降序返回，配合 source_type=hotspot 用于『最热 N 条新闻』）",
-                required=False,
-            ),
-        ],
-        handler=knowledge_search_handler,
-        tags=["knowledge", "rag", "search"],
-    ))
+            parameters=[
+                ToolParameter(
+                    name="query",
+                    type="string",
+                    description="用户的检索问题",
+                    required=True,
+                ),
+                ToolParameter(
+                    name="top_k",
+                    type="number",
+                    description="返回相关片段数量（默认5）",
+                    required=False,
+                    default=5,
+                ),
+                ToolParameter(
+                    name="source",
+                    type="string",
+                    description="来源过滤：指定公众号名或平台名时，仅返回该来源的原文分块（用于精准限定检索范围）",
+                    required=False,
+                ),
+                ToolParameter(
+                    name="date_start",
+                    type="string",
+                    description="日期过滤起始（YYYY-MM-DD），仅返回该日期及之后的原文分块（用于「今天/今日/昨日」等）",
+                    required=False,
+                ),
+                ToolParameter(
+                    name="date_end",
+                    type="string",
+                    description="日期过滤截止（YYYY-MM-DD），仅返回该日期及之前的原文分块",
+                    required=False,
+                ),
+                ToolParameter(
+                    name="source_type",
+                    type="string",
+                    description="来源类型过滤：wechat（公众号）/ platform（平台热榜）/ hotspot（热榜快照）/ rss（RSS）/ featured（精选文章）/ analysis（AI 分析）",
+                    required=False,
+                ),
+                ToolParameter(
+                    name="sort_by",
+                    type="string",
+                    description="排序方式：relevance（默认，按向量相似度）或 heat（按综合热度分 heat_score 降序返回，配合 source_type=hotspot 用于『最热 N 条新闻』）",
+                    required=False,
+                ),
+            ],
+            handler=knowledge_search_handler,
+            tags=["knowledge", "rag", "search"],
+        )
+    )
 
     # 6. RSS 订阅源聚合
-    registry.register_tool(MCPTool(
-        name="rss_aggregate",
-        description=(
-            "聚合 RSS 订阅源的最新文章，用于 RSS 内容的快速聚合、热点提取与智能问答。"
-            "当用户要求聚合 RSS 订阅源、查看某 RSS 源的最新内容，或对 RSS 文章做总结/对比/"
-            "热点提取时使用。指定 feed 时只返回该订阅源，否则聚合所有已启用订阅源。"
-        ),
-        parameters=[
-            ToolParameter(
-                name="feed",
-                type="string",
-                description="指定 RSS 订阅源名称（如『少数派』『Hacker News』）；为空则聚合所有已启用订阅源",
-                required=False,
+    registry.register_tool(
+        MCPTool(
+            name="rss_aggregate",
+            description=(
+                "聚合 RSS 订阅源的最新文章，用于 RSS 内容的快速聚合、热点提取与智能问答。"
+                "当用户要求聚合 RSS 订阅源、查看某 RSS 源的最新内容，或对 RSS 文章做总结/对比/"
+                "热点提取时使用。指定 feed 时只返回该订阅源，否则聚合所有已启用订阅源。"
             ),
-            ToolParameter(
-                name="limit",
-                type="number",
-                description="返回文章数量上限（默认30，最大100）",
-                required=False,
-                default=30,
-            ),
-        ],
-        handler=rss_aggregate_handler,
-        tags=["rss", "aggregate", "news"],
-    ))
+            parameters=[
+                ToolParameter(
+                    name="feed",
+                    type="string",
+                    description="指定 RSS 订阅源名称（如『少数派』『Hacker News』）；为空则聚合所有已启用订阅源",
+                    required=False,
+                ),
+                ToolParameter(
+                    name="limit",
+                    type="number",
+                    description="返回文章数量上限（默认30，最大100）",
+                    required=False,
+                    default=30,
+                ),
+            ],
+            handler=rss_aggregate_handler,
+            tags=["rss", "aggregate", "news"],
+        )
+    )
 
     # 7. 实时抓取（live_fetch）：用户问「最新/刚发生/实时」时，聚合最新 RSS + 当日热榜，
     #    可选经 crawl4ai 实时抓取指定 URL（需配置 LIVE_CRAWL=1）。保证回答新鲜度。
-    registry.register_tool(MCPTool(
-        name="live_fetch",
-        description=(
-            "实时获取最新内容：当用户要求『最新/刚刚/实时/现在/刚发生』的新闻或指定 URL 的"
-            "实时内容时使用。聚合所有启用 RSS 订阅源的最新文章 + 当日热榜快照；若提供 url 且"
-            "开启实时抓取（环境变量 LIVE_CRAWL=1），则用 crawl4ai 实时抓取该 URL 正文。"
-        ),
-        parameters=[
-            ToolParameter(
-                name="url",
-                type="string",
-                description="可选，指定要实时抓取的网页 URL（需服务端开启 LIVE_CRAWL）",
-                required=False,
+    registry.register_tool(
+        MCPTool(
+            name="live_fetch",
+            description=(
+                "实时获取最新内容：当用户要求『最新/刚刚/实时/现在/刚发生』的新闻或指定 URL 的"
+                "实时内容时使用。聚合所有启用 RSS 订阅源的最新文章 + 当日热榜快照；若提供 url 且"
+                "开启实时抓取（环境变量 LIVE_CRAWL=1），则用 crawl4ai 实时抓取该 URL 正文。"
             ),
-            ToolParameter(
-                name="limit",
-                type="number",
-                description="RSS 聚合文章数量上限（默认20，最大100）",
-                required=False,
-                default=20,
-            ),
-        ],
-        handler=live_fetch_handler,
-        tags=["live", "real-time", "news", "fetch"],
-    ))
+            parameters=[
+                ToolParameter(
+                    name="url",
+                    type="string",
+                    description="可选，指定要实时抓取的网页 URL（需服务端开启 LIVE_CRAWL）",
+                    required=False,
+                ),
+                ToolParameter(
+                    name="limit",
+                    type="number",
+                    description="RSS 聚合文章数量上限（默认20，最大100）",
+                    required=False,
+                    default=20,
+                ),
+            ],
+            handler=live_fetch_handler,
+            tags=["live", "real-time", "news", "fetch"],
+        )
+    )
 
     logger.info(f"已注册 {len(registry._tools)} 个内置工具")
 
@@ -674,10 +688,9 @@ async def knowledge_search_handler(
     if os.environ.get("KB_USE_MAXKB", "").strip() in ("1", "true", "True", "yes"):
         try:
             from kb_services.maxkb_adapter import maxkb_retrieval
+
             logger.info("[KB] 使用 MaxKB 作为检索底座 (KB_USE_MAXKB=1, mode=chat)")
-            maxkb_data = await maxkb_retrieval(
-                query=query, top_k=top_k, mode="chat"
-            )
+            maxkb_data = await maxkb_retrieval(query=query, top_k=top_k, mode="chat")
             # 来源/日期/类型过滤透传：首版先在 adapter 内以 query 整体检索，
             # 后续可在 adapter 增强 source/date 维度过滤。
             data = maxkb_data
@@ -707,7 +720,8 @@ async def knowledge_search_handler(
         logger.warning("日期过滤检索为空(date_start=%s, date_end=%s)，回退到近7天", date_start, date_end)
         try:
             from datetime import datetime, timedelta
-            fallback_end = (date_end or date_start or datetime.now().strftime("%Y-%m-%d"))
+
+            fallback_end = date_end or date_start or datetime.now().strftime("%Y-%m-%d")
             fallback_start = (datetime.strptime(fallback_end[:10], "%Y-%m-%d") - timedelta(days=7)).strftime("%Y-%m-%d")
             fallback_payload = {"query": query, "top_k": top_k}
             if source:
@@ -724,10 +738,7 @@ async def knowledge_search_handler(
                 fallback_data["date_range"] = {"start": fallback_start, "end": fallback_end, "original": date_start or ""}
                 # 显式降级标记：供上层在答案中如实声明，避免用旧数据冒充用户要求的时间段
                 fallback_data["degraded"] = True
-                fallback_data["degrade_reason"] = (
-                    f"您指定的时间范围（{date_start or ''}~{date_end or ''}）内没有数据，"
-                    f"已改为检索 {fallback_start} 至 {fallback_end}"
-                )
+                fallback_data["degrade_reason"] = f"您指定的时间范围（{date_start or ''}~{date_end or ''}）内没有数据，已改为检索 {fallback_start} 至 {fallback_end}"
                 return fallback_data
         except Exception as e:  # noqa: BLE001
             logger.error(f"知识库日期回退检索失败: {e}")
@@ -754,10 +765,7 @@ async def knowledge_search_handler(
                 fallback["degraded"] = True
                 fallback["source_fallback"] = True
                 fallback["requested_source"] = source
-                fallback["degrade_reason"] = (
-                    f"知识库中未找到来源「{source}」的相关内容，"
-                    f"以下为其它来源的相关资料"
-                )
+                fallback["degrade_reason"] = f"知识库中未找到来源「{source}」的相关内容，以下为其它来源的相关资料"
                 return fallback
         except Exception as e:  # noqa: BLE001
             logger.error(f"知识库回退检索失败: {e}")
@@ -768,11 +776,7 @@ async def knowledge_search_handler(
     #     2) 未指定 source_type（避免覆盖热点专题等场景）
     #     3) 默认 relevance 模式确实返回空
     # 时触发；兜底成功后附加 heat_fallback=True 让上层感知降级。
-    if (
-        not data.get("results")
-        and not sort_by
-        and not source_type
-    ):
+    if not data.get("results") and not sort_by and not source_type:
         logger.info(
             "知识库 relevance 检索为空(query=%r)，自动降级到 sort_by=heat",
             query,
@@ -783,10 +787,7 @@ async def knowledge_search_handler(
             if heat_data.get("results"):
                 heat_data["heat_fallback"] = True
                 heat_data["degraded"] = True
-                heat_data["degrade_reason"] = (
-                    "未检索到与您问题语义直接相关的内容，"
-                    "以下为知识库中热度较高的资讯供参考"
-                )
+                heat_data["degrade_reason"] = "未检索到与您问题语义直接相关的内容，以下为知识库中热度较高的资讯供参考"
                 return heat_data
         except Exception as e:  # noqa: BLE001
             logger.error(f"知识库 heat 兜底检索失败: {e}")
@@ -796,9 +797,7 @@ async def knowledge_search_handler(
     if data.get("degraded"):
         logger.info(
             "[KB-DEGRADE] type=%s query=%r reason=%s",
-            "source" if data.get("source_fallback")
-            else "heat" if data.get("heat_fallback")
-            else "date" if data.get("date_fallback") else "other",
+            "source" if data.get("source_fallback") else "heat" if data.get("heat_fallback") else "date" if data.get("date_fallback") else "other",
             (query or "")[:60],
             data.get("degrade_reason", ""),
         )
@@ -829,9 +828,7 @@ def _annotate_data_freshness(
     if not results:
         return data
 
-    dates = sorted(
-        d for d in ((r.get("date") or "").strip()[:10] for r in results) if d
-    )
+    dates = sorted(d for d in ((r.get("date") or "").strip()[:10] for r in results) if d)
     if not dates:
         return data
 
@@ -848,10 +845,7 @@ def _annotate_data_freshness(
     # 用户未指定时间范围却问到时效性内容时，滞后超过 1 天即需声明
     if lag_days > 1 and not (date_start or date_end):
         data["data_stale"] = True
-        data["data_stale_notice"] = (
-            f"知识库中该主题的最新数据截止到 {latest}（距今 {lag_days} 天），"
-            f"暂无更新的内容"
-        )
+        data["data_stale_notice"] = f"知识库中该主题的最新数据截止到 {latest}（距今 {lag_days} 天），暂无更新的内容"
     return data
 
 
@@ -873,6 +867,7 @@ async def rss_aggregate_handler(
 
     try:
         from hot_content_bridge.config import BridgeConfig
+
         db_path = BridgeConfig.load().data_dir / "hotspot_platform.db"
     except Exception as e:  # noqa: BLE001
         logger.error("RSS 聚合：获取数据库路径失败: %s", e)
@@ -883,15 +878,10 @@ async def rss_aggregate_handler(
 
     try:
         import sqlite3
+
         c = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=30)
-        feeds = [r[0] for r in c.execute(
-            "SELECT name FROM rss_feeds WHERE enabled=1 ORDER BY name"
-        )]
-        sql = (
-            "SELECT a.id, a.title, a.url, a.summary, a.content, a.publish_time, f.name "
-            "FROM rss_articles a JOIN rss_feeds f ON f.id=a.feed_id "
-            "WHERE f.enabled=1"
-        )
+        feeds = [r[0] for r in c.execute("SELECT name FROM rss_feeds WHERE enabled=1 ORDER BY name")]
+        sql = "SELECT a.id, a.title, a.url, a.summary, a.content, a.publish_time, f.name FROM rss_articles a JOIN rss_feeds f ON f.id=a.feed_id WHERE f.enabled=1"
         params: list = []
         if feed:
             sql += " AND f.name = ?"
@@ -908,15 +898,17 @@ async def rss_aggregate_handler(
     for aid, title, url, summary, content, pub, fname in rows:
         text = " ".join((content or "").split()) or (summary or "")
         snippet = (text[:220] + "…") if len(text) > 220 else text
-        articles.append({
-            "id": aid,
-            "title": title or "未命名",
-            "url": url or "",
-            "summary": snippet,
-            "feed": fname,
-            "source": fname,
-            "publish_time": str(pub)[:19] if pub else "",
-        })
+        articles.append(
+            {
+                "id": aid,
+                "title": title or "未命名",
+                "url": url or "",
+                "summary": snippet,
+                "feed": fname,
+                "source": fname,
+                "publish_time": str(pub)[:19] if pub else "",
+            }
+        )
     return {"feeds": feeds, "articles": articles, "count": len(articles), "feed": feed}
 
 
@@ -966,6 +958,7 @@ async def live_fetch_handler(
         try:
             from crawl4ai import AsyncWebCrawler
             import asyncio
+
             md = await asyncio.wait_for(_crawl_url(url), timeout=30)
             result["url_content"] = md
         except Exception as e:  # noqa: BLE001
@@ -979,14 +972,17 @@ async def live_fetch_handler(
 async def _crawl_url(url: str) -> str:
     """用 crawl4ai 抓取 URL 返回 markdown 正文（best-effort）。"""
     from crawl4ai import AsyncWebCrawler
+
     async with AsyncWebCrawler() as crawler:
         res = await crawler.arun(url=url)
-        return res.markdown or ""
+        markdown = getattr(res, "markdown", "")
+        return str(markdown) if markdown else ""
 
 
 # ========== 内置工具处理器实现 ==========
 
-def _format_datetime_from_crawl(date_str: str, crawl_time: str) -> str:
+
+def _format_datetime_from_crawl(date_str: str | None, crawl_time: str | None) -> str:
     """
     将日期 + crawl_time("HH-MM") 格式化为完整日期时间字符串
 
@@ -1010,15 +1006,71 @@ def _format_datetime_from_crawl(date_str: str, crawl_time: str) -> str:
 # 关键词抽取停用词：交易所/板块后缀、纯功能词、通用量词等，
 # 这些词出现频次高但不构成「热门话题」，需剔除。
 _KW_STOPWORDS = {
-    "sz", "sh", "hk", "us", "bk", "a股", "港股", "美股",
-    "今日", "今天", "昨日", "最新", "曝光", "回应", "通报", "官方", "网友",
-    "记者", "报道", "消息", "发布", "表示", "称", "已经", "可能", "或将",
-    "为什么", "怎么", "如何", "什么", "哪些", "这个", "那个", "我们", "自己",
-    "一个", "一位", "一名", "多个", "亿元", "万元", "同比", "环比",
+    "sz",
+    "sh",
+    "hk",
+    "us",
+    "bk",
+    "a股",
+    "港股",
+    "美股",
+    "今日",
+    "今天",
+    "昨日",
+    "最新",
+    "曝光",
+    "回应",
+    "通报",
+    "官方",
+    "网友",
+    "记者",
+    "报道",
+    "消息",
+    "发布",
+    "表示",
+    "称",
+    "已经",
+    "可能",
+    "或将",
+    "为什么",
+    "怎么",
+    "如何",
+    "什么",
+    "哪些",
+    "这个",
+    "那个",
+    "我们",
+    "自己",
+    "一个",
+    "一位",
+    "一名",
+    "多个",
+    "亿元",
+    "万元",
+    "同比",
+    "环比",
     # 日期/时间残片（滑窗会从「8月12日」切出「月日」这类无意义组合）
-    "月日", "年月", "日电", "上午", "下午", "凌晨", "时分",
-    "the", "and", "for", "with", "that", "this", "from", "you", "are", "not",
-    "pro", "max", "app", "ai",
+    "月日",
+    "年月",
+    "日电",
+    "上午",
+    "下午",
+    "凌晨",
+    "时分",
+    "the",
+    "and",
+    "for",
+    "with",
+    "that",
+    "this",
+    "from",
+    "you",
+    "are",
+    "not",
+    "pro",
+    "max",
+    "app",
+    "ai",
 }
 
 
@@ -1041,7 +1093,7 @@ def _extract_title_terms(title: str) -> List[str]:
             low = seg.lower()
             if (
                 len(low) >= 2
-                and not low.isdigit()          # 排除纯数字（含 2026 这类年份）
+                and not low.isdigit()  # 排除纯数字（含 2026 这类年份）
                 and low not in _KW_STOPWORDS
             ):
                 terms.append(seg)
@@ -1052,7 +1104,7 @@ def _extract_title_terms(title: str) -> List[str]:
             continue
         for n in (2, 3, 4):
             for i in range(len(han) - n + 1):
-                w = han[i:i + n]
+                w = han[i : i + n]
                 if w not in _KW_STOPWORDS:
                     terms.append(w)
     return terms
@@ -1176,6 +1228,7 @@ def _find_available_dates(reader) -> List[str]:
         ["YYYY-MM-DD", ...] 按日期降序排列
     """
     import re
+
     news_dir = reader.data_dir / "news"
     if not news_dir.exists():
         return []
@@ -1244,15 +1297,16 @@ async def search_hotspots_handler(
             hotspots, _date_dist = reader.get_all_hotspots_with_articles()
             if hotspots:
                 for item in hotspots[:5]:
-                    if item.get('_crawl_time_full'):
-                        latest_crawl = item['_crawl_time_full']
+                    if item.get("_crawl_time_full"):
+                        latest_crawl = item["_crawl_time_full"]
                         break
 
     # 平台过滤 - 支持中文名和platform_id匹配
     if platform:
         if isinstance(platform, list):
             platform = platform[0] if platform else None
-        platform_lower = platform.lower().strip()
+        if platform:
+            platform_lower = str(platform).lower().strip()
 
         def _filter_by_platform(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             """对给定的热榜列表进行平台过滤"""
@@ -1272,19 +1326,32 @@ async def search_hotspots_handler(
                     continue
 
                 # 关键词包含匹配（例如 "财联社" 匹配 "财联社热门"）
-                if any(p in platform_name for p in [
-                    "财联社", "cls",
-                    "澎湃", "thepaper",
-                    "凤凰", "ifeng",
-                    "华尔街", "wallstreetcn",
-                    "百度", "baidu",
-                    "微博", "weibo",
-                    "知乎", "zhihu",
-                    "抖音", "douyin",
-                    "bilibili", "b站",
-                    "头条", "今日",
-                    "贴吧",
-                ]):
+                if any(
+                    p in platform_name
+                    for p in [
+                        "财联社",
+                        "cls",
+                        "澎湃",
+                        "thepaper",
+                        "凤凰",
+                        "ifeng",
+                        "华尔街",
+                        "wallstreetcn",
+                        "百度",
+                        "baidu",
+                        "微博",
+                        "weibo",
+                        "知乎",
+                        "zhihu",
+                        "抖音",
+                        "douyin",
+                        "bilibili",
+                        "b站",
+                        "头条",
+                        "今日",
+                        "贴吧",
+                    ]
+                ):
                     # 检查用户输入的关键词是否匹配
                     if any(kw in platform_name for kw in platform_lower.split()):
                         filtered.append(h)
@@ -1314,17 +1381,14 @@ async def search_hotspots_handler(
                     resolved_date = "多日期"
                     # 更新 latest_crawl：取聚合数据中最新的
                     for item in fallback_filtered[:5]:
-                        if item.get('_crawl_time_full'):
-                            latest_crawl = item['_crawl_time_full']
+                        if item.get("_crawl_time_full"):
+                            latest_crawl = item["_crawl_time_full"]
                             break
 
     # 关键词搜索
     if keyword:
         keyword_lower = keyword.lower().strip()
-        hotspots = [
-            h for h in hotspots
-            if keyword_lower in h.get("title", "").lower()
-        ]
+        hotspots = [h for h in hotspots if keyword_lower in h.get("title", "").lower()]
 
     # 跨平台排序：已交由底层 get_hotspots_with_articles 按综合热度分（heat_score）降序完成
     # （复用 trendRadar.calculate_news_weight，跨平台可比，不再以 platform_id 决定先后）。
@@ -1341,20 +1405,22 @@ async def search_hotspots_handler(
     # 格式化返回数据
     items = []
     for item in hotspots:
-        items.append({
-            "id": item.get("news_item_id") or item.get("id"),
-            "title": item.get("title"),
-            "platform": item.get("platform_name") or item.get("platform_id"),
-            "rank": item.get("rank"),
-            "url": item.get("url_norm"),
-            "trend": _calculate_trend(item.get("rank_history", [])),
-            "heat_score": item.get("heat_score"),
-            "fetched_at": item.get("_crawl_time_full") or item.get("last_crawl_time"),
-            # 正文摘要：支撑「简要说明每条的核心内容」这类要求。
-            "summary": _clean_markdown_snippet(item.get("md_head"), limit=160),
-            # 同一事件的其它上榜平台（去重时合并而来）
-            "also_on": item.get("_also_on") or [],
-        })
+        items.append(
+            {
+                "id": item.get("news_item_id") or item.get("id"),
+                "title": item.get("title"),
+                "platform": item.get("platform_name") or item.get("platform_id"),
+                "rank": item.get("rank"),
+                "url": item.get("url_norm"),
+                "trend": _calculate_trend(item.get("rank_history", [])),
+                "heat_score": item.get("heat_score"),
+                "fetched_at": item.get("_crawl_time_full") or item.get("last_crawl_time"),
+                # 正文摘要：支撑「简要说明每条的核心内容」这类要求。
+                "summary": _clean_markdown_snippet(item.get("md_head"), limit=160),
+                # 同一事件的其它上榜平台（去重时合并而来）
+                "also_on": item.get("_also_on") or [],
+            }
+        )
 
     result = {
         "total": len(items),
@@ -1398,8 +1464,8 @@ async def get_article_detail_handler(article_id: str) -> Dict[str, Any]:
     # 从 article_id 中可能提取日期（格式可能为 "YYYY-MM-DD:url_norm"）
     date = None
     url_norm = article_id
-    if ':' in article_id and article_id.startswith('20'):
-        parts = article_id.split(':', 1)
+    if ":" in article_id and article_id.startswith("20"):
+        parts = article_id.split(":", 1)
         if len(parts) == 2:
             date = parts[0]
             url_norm = parts[1]
@@ -1412,12 +1478,7 @@ async def get_article_detail_handler(article_id: str) -> Dict[str, Any]:
         raise ValueError(f"文章 '{article_id}' 未找到")
 
     # 兼容不同的数据库字段命名
-    title = (
-        article.get("title")
-        or article.get("title_snapshot")
-        or article.get("extracted_title")
-        or "未知标题"
-    )
+    title = article.get("title") or article.get("title_snapshot") or article.get("extracted_title") or "未知标题"
     content = article.get("markdown") or article.get("content") or article.get("summary") or ""
 
     return {
@@ -1476,10 +1537,7 @@ async def get_trending_keywords_handler(
     # 仅保留在 >=2 个标题中出现的词；不足时放宽，保证有结果可返回
     multi_doc = [(w, c) for w, c in word_counts.most_common() if c >= 2]
     top_keywords = (multi_doc or word_counts.most_common())[:limit]
-    keywords = [
-        {"word": w, "count": c, "frequency": c}
-        for w, c in top_keywords
-    ]
+    keywords = [{"word": w, "count": c, "frequency": c} for w, c in top_keywords]
 
     return {
         "keywords": keywords,
@@ -1575,7 +1633,7 @@ def _calculate_trend(rank_history: list) -> str:
 # 在模块加载完成后自动注册内置工具
 # 确保 register_builtin_tools() 和所有 handler 函数都已定义后再调用
 try:
-    if registry and not getattr(registry, '_initialized', False):
+    if registry and not getattr(registry, "_initialized", False):
         register_builtin_tools()
         registry._initialized = True
         logger.info("已自动注册内置工具集")

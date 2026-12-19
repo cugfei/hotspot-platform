@@ -11,7 +11,7 @@ import httpx
 from typing import Any, Dict, List, Optional
 from datetime import datetime
 from urllib.parse import urlparse
-from fastapi import APIRouter, HTTPException, Query, Response, Body, Request, Header, Depends
+from fastapi import APIRouter, HTTPException, Query, Response, Body, Request, Header, Depends, status
 from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.integrations import get_wemp_client, is_wemp_running, get_wemp_base_url
@@ -23,8 +23,8 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 # "抓取正文" 相关常量
-FETCH_POLL_INTERVAL = 3        # 轮询间隔（秒）
-FETCH_MAX_WAIT = 120           # 最大等待时间（秒）
+FETCH_POLL_INTERVAL = 3  # 轮询间隔（秒）
+FETCH_MAX_WAIT = 120  # 最大等待时间（秒）
 
 
 def _mock_fallback_enabled() -> bool:
@@ -42,59 +42,60 @@ def html_to_markdown(html_content: str) -> str:
     if not html_content or not html_content.strip():
         return ""
     try:
-        soup = BeautifulSoup(html_content, 'html.parser')
+        soup = BeautifulSoup(html_content, "html.parser")
         # 移除无用标签
-        for tag in soup(['style', 'script', 'meta', 'link', 'noscript']):
+        for tag in soup(["style", "script", "meta", "link", "noscript"]):
             tag.decompose()
         # 处理图片：转为 Markdown 图片语法
-        for img in soup.find_all('img'):
-            alt = img.get('alt', '') or img.get('title', '') or ''
-            src = img.get('data-src', '') or img.get('src', '')
-            if src and not src.startswith('data:'):
-                img.replace_with(f'\n![{alt}]({src})\n')
+        for img in soup.find_all("img"):
+            alt = img.get("alt", "") or img.get("title", "") or ""
+            src = img.get("data-src", "") or img.get("src", "")
+            if src and not src.startswith("data:"):
+                img.replace_with(f"\n![{alt}]({src})\n")
             else:
-                img.replace_with(alt or '')
+                img.replace_with(alt or "")
         # 处理链接
-        for a in soup.find_all('a'):
+        for a in soup.find_all("a"):
             text = a.get_text(strip=True)
-            href = a.get('href', '')
-            if text and href and href != '#' and not href.startswith('javascript'):
-                a.replace_with(f'[{text}]({href})')
+            href = a.get("href", "")
+            if text and href and href != "#" and not href.startswith("javascript"):
+                a.replace_with(f"[{text}]({href})")
             elif text:
                 a.replace_with(text)
         # 处理标题
-        for h in soup.find_all(['h1', 'h2', 'h3', 'h4', 'h5', 'h6']):
+        for h in soup.find_all(["h1", "h2", "h3", "h4", "h5", "h6"]):
             level = int(h.name[1])
             text = h.get_text(strip=True)
-            h.replace_with(f'\n{"#" * level} {text}\n')
+            h.replace_with(f"\n{'#' * level} {text}\n")
         # 处理段落和换行
-        for br in soup.find_all('br'):
-            br.replace_with('\n')
-        for p in soup.find_all('p'):
-            p.append('\n\n')
+        for br in soup.find_all("br"):
+            br.replace_with("\n")
+        for p in soup.find_all("p"):
+            p.append("\n\n")
         # 处理列表
-        for li in soup.find_all('li'):
+        for li in soup.find_all("li"):
             li_text = li.get_text(strip=True)
-            li.replace_with(f'- {li_text}\n')
+            li.replace_with(f"- {li_text}\n")
         # 提取纯文本
         text = str(soup)
-        text = re.sub(r'<[^>]+>', '', text)
+        text = re.sub(r"<[^>]+>", "", text)
         # 解码 HTML 实体
-        text = text.replace('&nbsp;', ' ').replace('&amp;', '&')
-        text = text.replace('&lt;', '<').replace('&gt;', '>').replace('&quot;', '"')
+        text = text.replace("&nbsp;", " ").replace("&amp;", "&")
+        text = text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"')
         # 规范化空白
-        text = re.sub(r'\n[ \t]+\n', '\n\n', text)
-        text = re.sub(r'\n{3,}', '\n\n', text)
-        text = re.sub(r'[ \t]+', ' ', text)
+        text = re.sub(r"\n[ \t]+\n", "\n\n", text)
+        text = re.sub(r"\n{3,}", "\n\n", text)
+        text = re.sub(r"[ \t]+", " ", text)
         return text.strip()
     except Exception as e:
         logger.error(f"HTML 转 Markdown 失败: {e}")
         # 降级：纯文本提取
         try:
-            soup = BeautifulSoup(html_content, 'html.parser')
-            return soup.get_text(separator='\n', strip=True)
+            soup = BeautifulSoup(html_content, "html.parser")
+            return soup.get_text(separator="\n", strip=True)
         except Exception:
             return html_content
+
 
 # ===================== 字段映射（we-mp-rss 原始字段 → 前端友好字段） =====================
 def _to_iso(val):
@@ -186,7 +187,7 @@ MOCK_MPS = [
         "description": "科技创业新闻平台",
         "status": 1,
         "article_count": 156,
-        "last_updated": "2026-06-02T10:00:00"
+        "last_updated": "2026-06-02T10:00:00",
     },
     {
         "id": "demo-002",
@@ -195,7 +196,7 @@ MOCK_MPS = [
         "description": "专业的人工智能媒体",
         "status": 1,
         "article_count": 89,
-        "last_updated": "2026-06-02T09:30:00"
+        "last_updated": "2026-06-02T09:30:00",
     },
     {
         "id": "demo-003",
@@ -204,8 +205,8 @@ MOCK_MPS = [
         "description": "追踪AI技术和产品动态",
         "status": 1,
         "article_count": 234,
-        "last_updated": "2026-06-02T08:15:00"
-    }
+        "last_updated": "2026-06-02T08:15:00",
+    },
 ]
 
 MOCK_ARTICLES = [
@@ -220,7 +221,7 @@ MOCK_ARTICLES = [
         "status": "success",
         "is_read": False,
         "is_favorite": False,
-        "has_content": True
+        "has_content": True,
     },
     {
         "id": "article-002",
@@ -233,18 +234,18 @@ MOCK_ARTICLES = [
         "status": "success",
         "is_read": False,
         "is_favorite": False,
-        "has_content": True
-    }
+        "has_content": True,
+    },
 ]
 
 
 def check_wemp_service() -> bool:
     """
     检查 we-mp-rss 服务是否可用。
-    
+
     Returns:
         bool: 服务是否可用（True=可用，False=不可用）
-    
+
     注意：
         不再抛出异常，而是返回布尔值，让调用方决定如何处理降级逻辑。
     """
@@ -257,11 +258,11 @@ def check_wemp_service() -> bool:
 def create_mock_response(data: Any, **extra) -> Dict:
     """
     创建包含 Mock 标识的响应数据。
-    
+
     Args:
         data: 响应数据内容
         **extra: 额外的响应字段
-    
+
     Returns:
         Dict: 包含 mock=True 标识的响应字典
     """
@@ -269,7 +270,7 @@ def create_mock_response(data: Any, **extra) -> Dict:
         "success": True,
         "data": data,
         "mock": True,  # 标识这是 Mock 数据
-        **extra
+        **extra,
     }
     return response
 
@@ -278,7 +279,7 @@ def create_mock_response(data: Any, **extra) -> Dict:
 async def get_wechat_status():
     """
     获取 we-mp-rss 服务状态。
-    
+
     增强版状态检查：返回详细的服务信息和启动指引。
     """
     available = is_wemp_running()
@@ -287,19 +288,15 @@ async def get_wechat_status():
         "data": {
             "available": available,
             "service_url": get_wemp_base_url() if available else None,
-            "message": "服务正常运行" if available else
-                      "we-mp-rss 服务未启动，当前显示演示数据。启动方法：cd we-mp-rss && uv run python main.py -job True"
+            "message": "服务正常运行" if available else "we-mp-rss 服务未启动，当前显示演示数据。启动方法：cd we-mp-rss && uv run python main.py -job True",
         },
-        "mock": not available  # 标识是否处于 Mock 模式
+        "mock": not available,  # 标识是否处于 Mock 模式
     }
 
 
 @router.get("/wechat/mps")
 async def get_wechat_mps(
-    limit: int = Query(10, ge=1, le=100),
-    offset: int = Query(0, ge=0),
-    kw: str = Query(""),
-    status: Optional[int] = Query(None, description="状态筛选: 1=启用, 0=停用, 不传=全部")
+    limit: int = Query(10, ge=1, le=100), offset: int = Query(0, ge=0), kw: str = Query(""), status: Optional[int] = Query(None, description="状态筛选: 1=启用, 0=停用, 不传=全部")
 ):
     """
     获取微信公众号订阅列表。
@@ -314,11 +311,7 @@ async def get_wechat_mps(
     if not check_wemp_service():
         if _mock_fallback_enabled():
             logger.info("使用 Mock 数据返回公众号列表")
-            return create_mock_response(
-                data=MOCK_MPS,
-                total=len(MOCK_MPS),
-                page={"limit": limit, "offset": offset}
-            )
+            return create_mock_response(data=MOCK_MPS, total=len(MOCK_MPS), page={"limit": limit, "offset": offset})
         # 默认不返回假数据，给前端明确的服务不可用提示
         return {
             "success": True,
@@ -327,20 +320,12 @@ async def get_wechat_mps(
             "page": {"limit": limit, "offset": offset},
             "message": "we-mp-rss 服务暂不可用，无法加载公众号列表（请确认 we-mp-rss 已启动）",
         }
-    
+
     # 服务可用：正常调用
     client = get_wemp_client()
     result = client.get_mps(limit=limit, offset=offset, kw=kw, status=status)
     mapped = [_map_mp(mp) for mp in result.get("list", [])]
-    return {
-        "success": True,
-        "data": mapped,
-        "total": result.get("total", 0),
-        "page": {
-            "limit": limit,
-            "offset": offset
-        }
-    }
+    return {"success": True, "data": mapped, "total": result.get("total", 0), "page": {"limit": limit, "offset": offset}}
 
 
 @router.get("/wechat/mps/{mp_id}/stats")
@@ -379,79 +364,60 @@ async def sync_wechat_mp_content(mp_id: str):
     if not check_wemp_service():
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=error_response(code=50301, message="we-mp-rss 服务未启动"),
+            detail={"code": 50301, "message": "we-mp-rss 服务未启动"},
         )
     client = get_wemp_client()
     result = client.sync_mp_content(mp_id)
     if not result:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=error_response(code=50201, message="调用 we-mp-rss 失败"),
+            detail={"code": 50201, "message": "调用 we-mp-rss 失败"},
         )
     return {"success": True, "data": result, "message": "已加入正文补抓队列"}
 
 
 @router.get("/wechat/mps/search/{kw}")
-async def search_wechat_mps(
-    kw: str,
-    limit: int = Query(10, ge=1, le=100),
-    offset: int = Query(0, ge=0)
-):
+async def search_wechat_mps(kw: str, limit: int = Query(10, ge=1, le=100), offset: int = Query(0, ge=0)):
     """
     搜索微信公众号。
-    
+
     降级策略：当 we-mp-rss 不可用时，在 Mock 数据中搜索。
     """
     # 检查服务状态
     if not check_wemp_service():
         # 服务不可用：在 Mock 数据中搜索
         logger.info(f"使用 Mock 数据搜索公众号: {kw}")
-        filtered = [mp for mp in MOCK_MPS if kw.lower() in (mp.get('name') or '').lower()]
-        return create_mock_response(
-            data=filtered[:limit],
-            total=len(filtered),
-            page={"limit": limit, "offset": offset}
-        )
-    
+        filtered = [mp for mp in MOCK_MPS if kw.lower() in (mp.get("name") or "").lower()]
+        return create_mock_response(data=filtered[:limit], total=len(filtered), page={"limit": limit, "offset": offset})
+
     # 服务可用：正常调用
     client = get_wemp_client()
     result = client.search_mps(kw, limit=limit, offset=offset)
-    return {
-        "success": True,
-        "data": result.get("list", []),
-        "total": result.get("total", 0),
-        "page": {
-            "limit": limit,
-            "offset": offset
-        }
-    }
+    return {"success": True, "data": result.get("list", []), "total": result.get("total", 0), "page": {"limit": limit, "offset": offset}}
 
 
 @router.get("/wechat/mps/{mp_id}")
 async def get_wechat_mp(mp_id: str):
     """
     获取微信公众号详情。
-    
+
     降级策略：当 we-mp-rss 不可用时，从 Mock 数据中查找。
     """
     # 检查服务状态
     if not check_wemp_service():
         # 服务不可用：在 Mock 数据中查找
         logger.info(f"使用 Mock 数据获取公众号详情: {mp_id}")
-        mp = next((m for m in MOCK_MPS if m['id'] == mp_id), None)
+        mp = next((m for m in MOCK_MPS if m["id"] == mp_id), None)
         if not mp:
             raise HTTPException(status_code=404, detail="公众号不存在（Mock 数据中未找到）")
         return create_mock_response(data=mp)
-    
+
     # 服务可用：正常调用
     client = get_wemp_client()
     mp = client.get_mp(mp_id)
     if not mp:
         raise HTTPException(status_code=404, detail="公众号不存在")
-    return {
-        "success": True,
-        "data": mp
-    }
+    return {"success": True, "data": mp}
 
 
 @router.get("/wechat/articles")
@@ -482,12 +448,8 @@ async def get_wechat_articles(
             # 根据 mp_id 过滤（如果指定了）
             articles = MOCK_ARTICLES
             if mp_id:
-                articles = [a for a in articles if a['mp_id'] == mp_id]
-            return create_mock_response(
-                data=articles,
-                total=len(articles),
-                page={"limit": limit, "offset": offset}
-            )
+                articles = [a for a in articles if a["mp_id"] == mp_id]
+            return create_mock_response(data=articles, total=len(articles), page={"limit": limit, "offset": offset})
         return {
             "success": True,
             "data": [],
@@ -495,18 +457,10 @@ async def get_wechat_articles(
             "page": {"limit": limit, "offset": offset},
             "message": "we-mp-rss 服务暂不可用，无法加载公众号文章（请确认 we-mp-rss 已启动）",
         }
-    
+
     # 服务可用：正常调用
     client = get_wemp_client()
-    result = client.get_articles(
-        offset=offset,
-        limit=limit,
-        status=status,
-        search=search,
-        mp_id=mp_id,
-        only_favorite=only_favorite,
-        has_content=has_content
-    )
+    result = client.get_articles(offset=offset, limit=limit, status=status, search=search, mp_id=mp_id, only_favorite=only_favorite, has_content=has_content)
     mapped = [_map_article(a) for a in result.get("list", [])]
 
     # 已登录用户：按用户隔离回填 is_favorite（覆盖 we-mp 全局标记），保证各用户收藏独立
@@ -514,6 +468,7 @@ async def get_wechat_articles(
         try:
             from app.api.auth import get_current_user_from_token
             from app.services.favorites_service import get_favorited_ids
+
             u = get_current_user_from_token(token)
             if u:
                 fav_ids = get_favorited_ids(db, u.username, "wechat", [a["id"] for a in mapped])
@@ -524,48 +479,37 @@ async def get_wechat_articles(
         except Exception:
             logger.exception("按用户回填微信收藏态失败，沿用 we-mp 全局标记")
 
-    return {
-        "success": True,
-        "data": mapped,
-        "total": len(mapped) if (token and only_favorite) else result.get("total", 0),
-        "page": {
-            "limit": limit,
-            "offset": offset
-        }
-    }
+    return {"success": True, "data": mapped, "total": len(mapped) if (token and only_favorite) else result.get("total", 0), "page": {"limit": limit, "offset": offset}}
 
 
 @router.get("/wechat/articles/{article_id}")
 async def get_wechat_article(article_id: str, include_content: bool = Query(False)):
     """
     获取微信公众号文章详情。
-    
+
     降级策略：当 we-mp-rss 不可用时，从 Mock 数据中查找。
     """
     # 检查服务状态
     if not check_wemp_service():
         # 服务不可用：在 Mock 数据中查找
         logger.info(f"使用 Mock 数据获取文章详情: {article_id}")
-        article = next((a for a in MOCK_ARTICLES if a['id'] == article_id), None)
+        article = next((a for a in MOCK_ARTICLES if a["id"] == article_id), None)
         if not article:
             raise HTTPException(status_code=404, detail="文章不存在（Mock 数据中未找到）")
-        
+
         # 如果需要内容，添加 Mock 内容
         if include_content:
             article_with_content = {**article, "content": "<p>这是演示内容。实际内容请启动 we-mp-rss 服务后查看。</p>"}
             return create_mock_response(data=article_with_content)
-        
+
         return create_mock_response(data=article)
-    
+
     # 服务可用：正常调用
     client = get_wemp_client()
     article = client.get_article(article_id, include_content=include_content)
     if not article:
         raise HTTPException(status_code=404, detail="文章不存在")
-    return {
-        "success": True,
-        "data": article
-    }
+    return {"success": True, "data": article}
 
 
 def _read_wechat_from_hotdb(url_norm: str) -> str:
@@ -677,7 +621,7 @@ async def get_wechat_article_detail(article_id: str):
             "publish_time": _to_iso(article.get("publish_time")),
             "is_favorite": bool(article.get("is_favorite", 0)),
             "is_read": bool(article.get("is_read", 0)),
-        }
+        },
     }
 
 
@@ -769,9 +713,7 @@ async def analyze_wechat_article(
 
 
 # ===================== 微信公众号文章「自动 AI 分析」扫描 =====================
-_WECHAT_ANALYSIS_STATUS_FILE = (
-    "/home/ceshi/testplatv1/kb_services/last_wechat_analysis.json"
-)
+_WECHAT_ANALYSIS_STATUS_FILE = "/home/ceshi/testplatv1/kb_services/last_wechat_analysis.json"
 
 
 def _write_wechat_analysis_status(stats: Dict[str, int]) -> None:
@@ -781,8 +723,11 @@ def _write_wechat_analysis_status(stats: Dict[str, int]) -> None:
 
     payload = dict(stats)
     payload["timestamp"] = _dt.now().isoformat(timespec="seconds")
-    with open(_WECHAT_ANALYSIS_STATUS_FILE, "w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False, indent=2)
+    try:
+        with open(_WECHAT_ANALYSIS_STATUS_FILE, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+    except OSError as e:
+        logger.warning("写入微信自动分析状态文件失败: %s", e)
 
 
 def run_wechat_auto_analysis(batch: int = 0) -> Dict[str, int]:
@@ -814,9 +759,7 @@ def run_wechat_auto_analysis(batch: int = 0) -> Dict[str, int]:
 
     for page in range(max_pages):
         try:
-            result = client.get_articles(
-                offset=page * page_size, limit=page_size, has_content=True
-            )
+            result = client.get_articles(offset=page * page_size, limit=page_size, has_content=True)
         except Exception as e:
             logger.warning("[微信分析] 拉取文章列表失败: %s", e)
             break
@@ -876,8 +819,11 @@ def run_wechat_auto_analysis(batch: int = 0) -> Dict[str, int]:
 
     logger.info(
         "[微信分析] 本轮完成：扫描=%d 新分析=%d 已分析=%d 跳过=%d 失败=%d",
-        stats["scanned"], stats["analyzed"], stats["already"],
-        stats["skipped"], stats["errors"],
+        stats["scanned"],
+        stats["analyzed"],
+        stats["already"],
+        stats["skipped"],
+        stats["errors"],
     )
 
     # 状态落盘，便于运维观测（GET /api/kb/wechat-analysis-status 读取）
@@ -891,12 +837,14 @@ def run_wechat_auto_analysis(batch: int = 0) -> Dict[str, int]:
     if stats.get("analyzed", 0) > 0:
         try:
             from app.services.kb_import import maybe_trigger_kb_import
+
             maybe_trigger_kb_import()
         except Exception:
             logger.warning("[微信分析] 触发 KB 增量导入失败", exc_info=True)
         # 近实时入库 MaxKB：新文章分析完成后异步触发增量同步（带冷却防抖）
         try:
             from app.services.kb_import import maybe_trigger_maxkb_import
+
             maybe_trigger_maxkb_import()
         except Exception:
             logger.warning("[微信分析] 触发 MaxKB 增量同步失败", exc_info=True)
@@ -908,29 +856,19 @@ def run_wechat_auto_analysis(batch: int = 0) -> Dict[str, int]:
 async def mark_wechat_article_read(article_id: str, is_read: bool = Query(True)):
     """
     标记文章阅读状态。
-    
+
     降级策略：当 we-mp-rss 不可用时，返回 Mock 模式下的友好提示。
     """
     # 检查服务状态
     if not check_wemp_service():
         # 服务不可用：返回 Mock 模式提示
         logger.warning(f"Mock 模式下无法标记文章阅读状态: {article_id}")
-        return create_mock_response(
-            data={
-                "success": False,
-                "message": "当前为演示模式，无法修改数据。请启动 we-mp-rss 服务后重试。",
-                "article_id": article_id,
-                "is_read": is_read
-            }
-        )
-    
+        return create_mock_response(data={"success": False, "message": "当前为演示模式，无法修改数据。请启动 we-mp-rss 服务后重试。", "article_id": article_id, "is_read": is_read})
+
     # 服务可用：正常调用
     client = get_wemp_client()
     result = client.mark_article_read(article_id, is_read=is_read)
-    return {
-        "success": True,
-        "data": result
-    }
+    return {"success": True, "data": result}
 
 
 @router.put("/wechat/articles/{article_id}/favorite")
@@ -967,8 +905,13 @@ async def mark_wechat_article_favorite(
                     except Exception:
                         logger.warning("获取微信文章快照失败，仅记录 id: %s", article_id)
                     upsert_favorite(
-                        db, user.username, "wechat", article_id,
-                        title=title, url=url, cover=cover,
+                        db,
+                        user.username,
+                        "wechat",
+                        article_id,
+                        title=title,
+                        url=url,
+                        cover=cover,
                         payload={
                             "id": article_id,
                             "type": "wechat",
@@ -993,77 +936,49 @@ async def mark_wechat_article_favorite(
     # 游客：回退到 we-mp 全局标记（兼容旧行为）
     if not check_wemp_service():
         logger.warning(f"Mock 模式下无法标记文章收藏状态: {article_id}")
-        return create_mock_response(
-            data={
-                "success": False,
-                "message": "当前为演示模式，无法修改数据。请启动 we-mp-rss 服务后重试。",
-                "article_id": article_id,
-                "is_favorite": is_favorite
-            }
-        )
+        return create_mock_response(data={"success": False, "message": "当前为演示模式，无法修改数据。请启动 we-mp-rss 服务后重试。", "article_id": article_id, "is_favorite": is_favorite})
 
     client = get_wemp_client()
     result = client.mark_article_favorite(article_id, is_favorite=is_favorite)
-    return {
-        "success": True,
-        "data": result
-    }
+    return {"success": True, "data": result}
 
 
 @router.post("/wechat/articles/{article_id}/refresh")
 async def refresh_wechat_article(article_id: str):
     """
     刷新单篇文章。
-    
+
     降级策略：当 we-mp-rss 不可用时，返回 Mock 模式下的友好提示。
     """
     # 检查服务状态
     if not check_wemp_service():
         # 服务不可用：返回 Mock 模式提示
         logger.warning(f"Mock 模式下无法刷新文章: {article_id}")
-        return create_mock_response(
-            data={
-                "success": False,
-                "message": "当前为演示模式，无法刷新文章。请启动 we-mp-rss 服务后重试。",
-                "article_id": article_id
-            }
-        )
-    
+        return create_mock_response(data={"success": False, "message": "当前为演示模式，无法刷新文章。请启动 we-mp-rss 服务后重试。", "article_id": article_id})
+
     # 服务可用：正常调用
     client = get_wemp_client()
     result = client.refresh_article(article_id)
-    return {
-        "success": True,
-        "data": result
-    }
+    return {"success": True, "data": result}
 
 
 @router.get("/wechat/articles/refresh/tasks/{task_id}")
 async def get_wechat_refresh_task(task_id: str):
     """
     查询文章刷新任务状态。
-    
+
     降级策略：当 we-mp-rss 不可用时，返回 Mock 模式下的友好提示。
     """
     # 检查服务状态
     if not check_wemp_service():
         # 服务不可用：返回 Mock 模式提示
         logger.warning(f"Mock 模式下无法查询刷新任务: {task_id}")
-        return create_mock_response(
-            data={
-                "task_id": task_id,
-                "status": "failed",
-                "message": "当前为演示模式，无刷新任务。请启动 we-mp-rss 服务后重试。"
-            }
-        )
-    
+        return create_mock_response(data={"task_id": task_id, "status": "failed", "message": "当前为演示模式，无刷新任务。请启动 we-mp-rss 服务后重试。"})
+
     # 服务可用：正常调用
     client = get_wemp_client()
     result = client.get_refresh_task_status(task_id)
-    return {
-        "success": True,
-        "data": result
-    }
+    return {"success": True, "data": result}
 
 
 @router.post("/wechat/articles/{article_id}/fetch-content")
@@ -1084,26 +999,19 @@ async def fetch_wechat_article_content(article_id: str):
         return create_mock_response(
             data={
                 "article_id": article_id,
-                "markdown": "当前为演示模式，无法抓取正文。请启动 we-mp-rss 服务后重试。\n\n"
-                           "启动方法：cd we-mp-rss && uv run python main.py -job True",
+                "markdown": "当前为演示模式，无法抓取正文。请启动 we-mp-rss 服务后重试。\n\n启动方法：cd we-mp-rss && uv run python main.py -job True",
                 "has_content": False,
-                "error": "we-mp-rss 服务未启动"
+                "error": "we-mp-rss 服务未启动",
             }
         )
 
     client = get_wemp_client()
-    
+
     # 步骤 1：触发刷新
     refresh_result = client.refresh_article(article_id)
     if not refresh_result:
-        return {
-            "success": False,
-            "data": {
-                "article_id": article_id,
-                "error": "调用 we-mp-rss refresh 失败（可能缺少鉴权，请配置 WEMP_AUTH_TOKEN 环境变量）"
-            }
-        }
-    
+        return {"success": False, "data": {"article_id": article_id, "error": "调用 we-mp-rss refresh 失败（可能缺少鉴权，请配置 WEMP_AUTH_TOKEN 环境变量）"}}
+
     task_id = refresh_result.get("task_id")
     if not task_id:
         # 可能已经有运行中的任务
@@ -1111,7 +1019,7 @@ async def fetch_wechat_article_content(article_id: str):
             logger.info(f"文章 {article_id} 已有刷新任务在执行，等待完成")
         else:
             return {"success": True, "data": {"article_id": article_id, **refresh_result}}
-    
+
     # 步骤 2：轮询任务完成
     deadline = time.time() + FETCH_MAX_WAIT
     while time.time() < deadline:
@@ -1119,7 +1027,7 @@ async def fetch_wechat_article_content(article_id: str):
             task_status = client.get_refresh_task_status(task_id)
         else:
             task_status = refresh_result
-        
+
         if task_status:
             status_val = task_status.get("status", "")
             if status_val == "success":
@@ -1128,43 +1036,22 @@ async def fetch_wechat_article_content(article_id: str):
             elif status_val in ("failed", "error"):
                 error_msg = task_status.get("message", "未知错误")
                 logger.warning(f"文章 {article_id} 刷新失败: {error_msg}")
-                return {
-                    "success": False,
-                    "data": {
-                        "article_id": article_id,
-                        "has_content": False,
-                        "error": error_msg
-                    }
-                }
-        
+                return {"success": False, "data": {"article_id": article_id, "has_content": False, "error": error_msg}}
+
         time.sleep(FETCH_POLL_INTERVAL)
     else:
         logger.warning(f"文章 {article_id} 刷新超时（{FETCH_MAX_WAIT}秒）")
-        return {
-            "success": False,
-            "data": {
-                "article_id": article_id,
-                "has_content": False,
-                "error": f"刷新超时（{FETCH_MAX_WAIT}秒），请稍后重试或查看 we-mp-rss 日志"
-            }
-        }
-    
+        return {"success": False, "data": {"article_id": article_id, "has_content": False, "error": f"刷新超时（{FETCH_MAX_WAIT}秒），请稍后重试或查看 we-mp-rss 日志"}}
+
     # 步骤 3+4：读取正文并转 Markdown
     article = client.get_article(article_id, include_content=True)
     if not article:
-        return {
-            "success": False,
-            "data": {
-                "article_id": article_id,
-                "has_content": False,
-                "error": "文章不存在"
-            }
-        }
-    
+        return {"success": False, "data": {"article_id": article_id, "has_content": False, "error": "文章不存在"}}
+
     raw_content = article.get("content") or ""
     has_content = bool(raw_content.strip()) if raw_content else False
     markdown = html_to_markdown(raw_content) if has_content else ""
-    
+
     return {
         "success": True,
         "data": {
@@ -1174,8 +1061,8 @@ async def fetch_wechat_article_content(article_id: str):
             "publish_time": article.get("publish_time", ""),
             "markdown": markdown,
             "has_content": has_content,
-            "content_len": len(raw_content)
-        }
+            "content_len": len(raw_content),
+        },
     }
 
 
@@ -1187,9 +1074,7 @@ FEATURED_MP_NAME = "精选文章"
 
 
 @router.post("/wechat/featured/article")
-async def add_wechat_featured_article(
-    payload: Dict[str, Any] = Body(..., description="请求体: {\"url\": \"公众号文章链接\"}")
-):
+async def add_wechat_featured_article(payload: Dict[str, Any] = Body(..., description='请求体: {"url": "公众号文章链接"}')):
     """
     手动添加一篇精选公众号文章（不订阅整个公众号）。
 
@@ -1251,6 +1136,7 @@ async def get_wechat_featured_article_task(task_id: str):
 # 因此这里提供 /api/wechat/files/... 端点（属于 /api 命名空间，反代必覆盖），
 # 由后端转发到 8001 的 /files/...，彻底规避反代路径差异与跨域问题。
 
+
 def _wemp_files_base() -> str:
     """返回 we-mp-rss 的 /files 根地址（如 http://127.0.0.1:8001）。
 
@@ -1310,10 +1196,7 @@ async def proxy_wechat_image(url: str = Query(..., description="原始图片 URL
         raise HTTPException(status_code=400, detail="不支持的图片源")
 
     headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-            "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-        ),
+        "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"),
         "Referer": "https://mp.weixin.qq.com/",
         "Accept": "image/avif,image/webp,image/*,*/*;q=0.8",
     }

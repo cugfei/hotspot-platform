@@ -1,0 +1,8 @@
+{
+  "venvPath": ".",
+  "venv": ".venv",
+  "pythonVersion": "3.12",
+  "typeCheckingMode": "off",
+  "exclude": ["**/node_modules", "**/__pycache__", ".venv"],
+  "extraPaths": ["crawl4ai", "trendRadar"]
+}

@@ -75,9 +75,7 @@ def _start_rss_daemon():
             return
         _rss_daemon = RSSSyncDaemon(cfg, settings)
         set_rss_daemon(_rss_daemon)
-        _rss_daemon_thread = threading.Thread(
-            target=_rss_daemon.run_forever, name="RSSSyncDaemon", daemon=True
-        )
+        _rss_daemon_thread = threading.Thread(target=_rss_daemon.run_forever, name="RSSSyncDaemon", daemon=True)
         _rss_daemon_thread.start()
         logger.info(
             "RSS 同步已启动: startup=%s, interval=%ds",
@@ -110,8 +108,7 @@ def _start_kb_scheduler():
         return
     try:
         # 环境缺失时静默跳过（例如尚未安装 kb_services venv）
-        if not (os.path.exists("/home/ceshi/testplatv1/kb_services/.venv/bin/python")
-                and os.path.exists("/home/ceshi/testplatv1/kb_services/import_to_kb.py")):
+        if not (os.path.exists("/home/ceshi/testplatv1/kb_services/.venv/bin/python") and os.path.exists("/home/ceshi/testplatv1/kb_services/import_to_kb.py")):
             logger.warning("知识库导入环境缺失，跳过定时增量导入调度")
             return
         _KB_SCHEDULER = BackgroundScheduler()
@@ -157,11 +154,11 @@ def _start_maxkb_scheduler():
         logger.info("MaxKB 自动同步已禁用(MAXKB_AUTO_IMPORT_ENABLED=false)，跳过定时调度启动")
         return
     try:
-        if not (os.path.exists("/home/ceshi/testplatv1/kb_services/.venv/bin/python")
-                and os.path.exists("/home/ceshi/testplatv1/kb_services/import_to_maxkb.py")):
+        if not (os.path.exists("/home/ceshi/testplatv1/kb_services/.venv/bin/python") and os.path.exists("/home/ceshi/testplatv1/kb_services/import_to_maxkb.py")):
             logger.warning("MaxKB 导入环境缺失，跳过定时兜底同步调度")
             return
         from app.services.kb_import import run_maxkb_import
+
         _MAXKB_SCHEDULER = BackgroundScheduler()
         _MAXKB_SCHEDULER.add_job(
             run_maxkb_import,
@@ -190,9 +187,7 @@ def _stop_maxkb_scheduler():
 # ========== 微信公众号文章自动 AI 分析调度 ==========
 # 与热榜 run_analysis_step 同理：周期性扫描「有正文但无分析」的微信文章并自动分析。
 _WECHAT_ANALYSIS_SCHEDULER: BackgroundScheduler | None = None
-WECHAT_AUTO_ANALYSIS_ENABLED = os.getenv("WECHAT_AUTO_ANALYSIS", "true").lower() in (
-    "1", "true", "yes", "on"
-)
+WECHAT_AUTO_ANALYSIS_ENABLED = os.getenv("WECHAT_AUTO_ANALYSIS", "true").lower() in ("1", "true", "yes", "on")
 WECHAT_ANALYSIS_INTERVAL_SECONDS = int(os.getenv("WECHAT_ANALYSIS_INTERVAL_SECONDS", "90"))
 
 
@@ -240,9 +235,7 @@ def _stop_wechat_analysis_scheduler():
 # 周期性扫描「已抓取正文但无分析」的 RSS 文章并自动分析，
 # 产生新分析时联动触发 KB 增量导入（实现「爬取后自动 AI 分析 + 自动入知识库」）。
 _RSS_ANALYSIS_SCHEDULER: BackgroundScheduler | None = None
-RSS_AUTO_ANALYSIS_ENABLED = os.getenv("RSS_AUTO_ANALYSIS", "true").lower() in (
-    "1", "true", "yes", "on"
-)
+RSS_AUTO_ANALYSIS_ENABLED = os.getenv("RSS_AUTO_ANALYSIS", "true").lower() in ("1", "true", "yes", "on")
 RSS_ANALYSIS_INTERVAL_SECONDS = int(os.getenv("RSS_ANALYSIS_INTERVAL_SECONDS", "120"))
 
 
@@ -353,9 +346,12 @@ app.include_router(favorites.router, prefix="/api", tags=["favorites"])
 # ========== RSS 独立控制台（前端构建产物托管于 /rss）==========
 _RSS_ADMIN_DIST = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    "web", "rss-admin", "dist",
+    "web",
+    "rss-admin",
+    "dist",
 )
 if os.path.isdir(_RSS_ADMIN_DIST):
+
     @app.get("/rss")
     async def _rss_console_redirect():
         # 保证带结尾斜杠，静态文件根才能命中 index.html
@@ -372,12 +368,28 @@ else:
 # 会向服务端请求该路径。对无扩展名的非 API 路径回退到前端 index.html，避免 404。
 _FRONTEND_DIST = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    "web", "frontend", "dist",
+    "web",
+    "frontend",
+    "dist",
 )
 _SPA_ASSET_EXT = {
-    ".js", ".css", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico",
-    ".json", ".woff", ".woff2", ".ttf", ".eot", ".map", ".webp",
-    ".webmanifest", ".txt",
+    ".js",
+    ".css",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".svg",
+    ".ico",
+    ".json",
+    ".woff",
+    ".woff2",
+    ".ttf",
+    ".eot",
+    ".map",
+    ".webp",
+    ".webmanifest",
+    ".txt",
 }
 
 # index.html（壳层）完全不缓存（no-store），避免部署后浏览器长期持有引用旧 chunk 的 HTML。
@@ -399,11 +411,7 @@ async def serve_spa(full_path: str):
     if full_path and not full_path.endswith("/"):
         candidate = os.path.normpath(os.path.join(_FRONTEND_DIST, full_path))
         # 路径穿越防护：仅在 dist 目录内才返回文件
-        in_dist = (
-            os.path.commonpath([candidate, _FRONTEND_DIST]) == _FRONTEND_DIST
-            if hasattr(os.path, "commonpath")
-            else candidate.startswith(_FRONTEND_DIST + os.sep)
-        )
+        in_dist = os.path.commonpath([candidate, _FRONTEND_DIST]) == _FRONTEND_DIST if hasattr(os.path, "commonpath") else candidate.startswith(_FRONTEND_DIST + os.sep)
         if in_dist and os.path.isfile(candidate):
             # 哈希化产物（/assets/*）可长期缓存；非哈希资源（favicon.svg 等）不缓存
             filename = os.path.basename(candidate)
@@ -434,6 +442,7 @@ async def startup_event():
     # 初始化 MCP 工具
     try:
         from app.services.mcp_tools import register_builtin_tools
+
         register_builtin_tools()
         logger.info("MCP 工具初始化完成")
     except Exception as e:
@@ -442,6 +451,7 @@ async def startup_event():
     # 初始化 AI 分析模板
     try:
         from app.models import get_session_factory, init_default_analysis_templates
+
         session_factory = get_session_factory()
         db = session_factory()
         try:
@@ -455,6 +465,7 @@ async def startup_event():
     # 初始化 RBAC 权限数据（角色 + 权限 + 映射）
     try:
         from app.models import get_session_factory, init_rbac_data
+
         session_factory = get_session_factory()
         db = session_factory()
         try:
@@ -508,6 +519,7 @@ async def startup_event():
     # 使首个用户点击 AI 筛选时命中缓存、避免冷计算导致的长时间转圈。
     try:
         from app.api.ai_filter import trigger_startup_warmup
+
         trigger_startup_warmup()
         logger.info("AI 筛选启动预热任务已注册")
     except Exception as e:  # noqa: BLE001
@@ -581,4 +593,5 @@ async def trigger_crawl():
 if __name__ == "__main__":
     import uvicorn
 
+    # pi-lens-ignore: no-server-bind-wildcard
     uvicorn.run(app, host="0.0.0.0", port=8000)

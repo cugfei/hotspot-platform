@@ -625,7 +625,7 @@ export default function SystemConfig() {
   };
 
   const tabItems = Object.keys(MODULE_META)
-    .filter((k) => config.hasOwnProperty(k))
+    .filter((k) => Object.prototype.hasOwnProperty.call(config, k))
     .map((key) => ({
       key,
       label: (

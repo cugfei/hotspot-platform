@@ -1,0 +1,3 @@
+# .gitleaksignore — 第三方快照文档/示例中的占位符凭据，非真实密钥。
+# 项目代码 sso_service.py 的开发默认 SSO 密钥已支持 WEMP_SSO_SECRET 环境变量覆盖。
+# 每条发现列出 gitleaks 三种指纹格式（--no-git 绝对路径 / 相对路径 / git 模式含 commit）。
