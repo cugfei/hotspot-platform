@@ -947,6 +947,7 @@ def test_delete_cookie_secure_matches_set_cookie(app_client, monkeypatch):
 
 
 def test_state_secret_warning_when_missing(monkeypatch, caplog):
+    monkeypatch.setattr(svc_mod, "_state_secret_warning_emitted", False)
     monkeypatch.setenv("CASDOOR_ENABLED", "true")
     monkeypatch.setenv("CASDOOR_CLIENT_ID", "cid")
     monkeypatch.setenv("CASDOOR_CLIENT_SECRET", "csecret")
@@ -955,6 +956,19 @@ def test_state_secret_warning_when_missing(monkeypatch, caplog):
         cfg = CasdoorConfig.from_env()
     assert cfg.state_secret == "csecret"
     assert any("CASDOOR_STATE_SECRET" in r.getMessage() for r in caplog.records)
+
+
+def test_state_secret_warning_logged_only_once(monkeypatch, caplog):
+    monkeypatch.setattr(svc_mod, "_state_secret_warning_emitted", False)
+    monkeypatch.setenv("CASDOOR_ENABLED", "true")
+    monkeypatch.setenv("CASDOOR_CLIENT_ID", "cid")
+    monkeypatch.setenv("CASDOOR_CLIENT_SECRET", "csecret")
+    monkeypatch.delenv("CASDOOR_STATE_SECRET", raising=False)
+    with caplog.at_level(logging.WARNING, logger=svc_mod.__name__):
+        for _ in range(5):
+            CasdoorConfig.from_env()
+    warnings = [r for r in caplog.records if "CASDOOR_STATE_SECRET" in r.getMessage()]
+    assert len(warnings) == 1
 
 
 def test_service_cache_key_covers_full_config(monkeypatch):
@@ -1136,3 +1150,49 @@ def test_provision_script_has_no_hardcoded_mixed_redirects():
     text = path.read_text(encoding="utf-8")
     assert "hotplat.isxrtv.cn" not in text
     assert "127.0.0.1:5173" not in text
+
+
+def test_provision_default_merges_existing_redirects(tmp_path, monkeypatch, capsys):
+    mod = _load_provision_module()
+    existing_prod = "https://prod.example.com/api/auth/casdoor/callback"
+    app = {
+        "owner": "admin",
+        "name": "hotspot-platform",
+        "clientId": "cid",
+        "clientSecret": "existing-secret-value",
+        "redirectUris": [existing_prod],
+        "grantTypes": ["authorization_code", "refresh_token"],
+    }
+    state = _setup_provision(monkeypatch, tmp_path, mod, app)
+    rc = mod.main([])
+    captured = capsys.readouterr()
+    assert rc == 0
+    assert len(state["updates"]) == 1
+    merged = state["updates"][0]["redirectUris"]
+    assert existing_prod in merged
+    assert "http://localhost:8000/api/auth/casdoor/callback" in merged
+    assert merged == sorted(merged)
+    assert "将移除回调地址" not in captured.out
+
+
+def test_provision_replace_redirects_flag_removes_and_prints(tmp_path, monkeypatch, capsys):
+    mod = _load_provision_module()
+    existing_prod = "https://prod.example.com/api/auth/casdoor/callback"
+    local_cb = "http://localhost:8000/api/auth/casdoor/callback"
+    app = {
+        "owner": "admin",
+        "name": "hotspot-platform",
+        "clientId": "cid",
+        "clientSecret": "existing-secret-value",
+        "redirectUris": [existing_prod, local_cb],
+        "grantTypes": ["authorization_code", "refresh_token"],
+    }
+    state = _setup_provision(monkeypatch, tmp_path, mod, app)
+    rc = mod.main(["--replace-redirects"])
+    captured = capsys.readouterr()
+    assert rc == 0
+    assert len(state["updates"]) == 1
+    assert state["updates"][0]["redirectUris"] == [local_cb]
+    removed_lines = [line for line in captured.out.splitlines() if "将移除回调地址" in line]
+    assert len(removed_lines) == 1
+    assert existing_prod in removed_lines[0]

@@ -154,6 +154,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="显式轮换 clientSecret（当 Casdoor 返回掩码 *** 时必须传入才会更新密钥）",
     )
+    parser.add_argument(
+        "--replace-redirects",
+        action="store_true",
+        help="用 CASDOOR_REDIRECT_URIS / CASDOOR_REDIRECT_URI 整体替换已有回调地址（默认合并保留已有回调）",
+    )
     args = parser.parse_args(argv)
 
     username = os.environ.get("CASDOOR_ADMIN_USER", "").strip()
@@ -188,10 +193,21 @@ def main(argv: list[str] | None = None) -> int:
                 existing["clientSecret"] = secrets.token_hex(20)
                 secret_rotated = True
                 changed = True
-            current_redirects = sorted(existing.get("redirectUris") or [])
-            if current_redirects != sorted(REDIRECT_URIS):
-                existing["redirectUris"] = list(REDIRECT_URIS)
-                changed = True
+            current_redirects = list(existing.get("redirectUris") or [])
+            if args.replace_redirects:
+                removed_redirects = [uri for uri in current_redirects if uri not in REDIRECT_URIS]
+                print(
+                    "[provision] --replace-redirects 将移除回调地址: "
+                    + json.dumps(removed_redirects, ensure_ascii=False)
+                )
+                if sorted(set(current_redirects)) != sorted(set(REDIRECT_URIS)):
+                    existing["redirectUris"] = list(REDIRECT_URIS)
+                    changed = True
+            else:
+                merged_redirects = sorted(set(current_redirects) | set(REDIRECT_URIS))
+                if merged_redirects != sorted(current_redirects):
+                    existing["redirectUris"] = merged_redirects
+                    changed = True
             if existing.get("grantTypes") != ["authorization_code", "refresh_token"]:
                 existing["grantTypes"] = ["authorization_code", "refresh_token"]
                 changed = True

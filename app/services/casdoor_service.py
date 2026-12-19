@@ -81,10 +81,7 @@ class CasdoorConfig:
         enabled_flag = raw_enabled in ("1", "true", "yes", "on")
         raw_state_secret = (os.environ.get("CASDOOR_STATE_SECRET") or "").strip()
         if not raw_state_secret:
-            logger.warning(
-                "CASDOOR_STATE_SECRET 未配置，将回退使用 client_secret 作为 state Cookie 签名密钥；"
-                "生产环境建议配置独立的随机密钥"
-            )
+            _warn_missing_state_secret_once()
         return cls(
             enabled=bool(enabled_flag and client_id and client_secret),
             endpoint=endpoint,
@@ -104,6 +101,19 @@ class CasdoorConfig:
 
 _env_loaded = False
 _env_lock = threading.Lock()
+_state_secret_warning_emitted = False
+
+
+def _warn_missing_state_secret_once() -> None:
+    """CASDOOR_STATE_SECRET 缺失时仅告警一次，避免每次请求刷屏。"""
+    global _state_secret_warning_emitted
+    if _state_secret_warning_emitted:
+        return
+    _state_secret_warning_emitted = True
+    logger.warning(
+        "CASDOOR_STATE_SECRET 未配置，将回退使用 client_secret 作为 state Cookie 签名密钥；"
+        "生产环境建议配置独立的随机密钥"
+    )
 
 
 def load_env() -> None:
