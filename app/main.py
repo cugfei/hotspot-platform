@@ -16,7 +16,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 
-from app.api import hotspots, articles, wechat, sources, media, keywords, config, assistant, ai_analysis, notifications, sso, users, auth, kb, rss, wechat_login, ai_filter, favorites
+from app.api import hotspots, articles, wechat, sources, media, keywords, config, assistant, ai_analysis, notifications, sso, users, auth, casdoor, kb, rss, wechat_login, ai_filter, favorites
 from app.services.kb_import import run_kb_import
 from hot_content_bridge.config import BridgeConfig
 from hot_content_bridge.daemon import PipelineDaemon, install_signal_handlers
@@ -336,6 +336,7 @@ app.include_router(notifications.router, prefix="/api/notifications", tags=["not
 app.include_router(sso.router, prefix="/api", tags=["sso"])
 app.include_router(users.router, prefix="/api", tags=["users"])
 app.include_router(auth.router, prefix="/api", tags=["auth"])
+app.include_router(casdoor.router, prefix="/api", tags=["casdoor"])
 app.include_router(wechat_login.router, prefix="/api", tags=["wechat-login"])
 app.include_router(kb.router, prefix="/api", tags=["kb"])
 app.include_router(rss.router, prefix="/api", tags=["rss"])
