@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import {
   Form,
   Input,
@@ -49,6 +49,72 @@ export default function LoginPage() {
     localStorage.getItem('trendradar_remember') === 'true'
   );
   const [passwordStrength, setPasswordStrength] = useState({ score: 0, label: '', color: '#d9d9d9', percent: 0 });
+  const [casdoorEnabled, setCasdoorEnabled] = useState(false);
+
+  // ---- Casdoor 统一登录：状态探测 + 一次性短码换取会话 ----
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/auth/casdoor/status')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data?.enabled) setCasdoorEnabled(true);
+      })
+      .catch(() => {});
+
+    const clearCasdoorHash = () => {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    };
+    const rawHash = window.location.hash.replace(/^#/, '');
+    if (rawHash) {
+      const params = new URLSearchParams(rawHash);
+      const casdoorCode = params.get('casdoor_code');
+      const casdoorError = params.get('casdoor_error');
+      const casdoorNext = params.get('casdoor_next') || '/';
+      if (casdoorCode) {
+        setLoading(true);
+        clearCasdoorHash();
+        fetch('/api/auth/casdoor/exchange', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ code: casdoorCode }),
+        })
+          .then(async (res) => {
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.success) {
+              throw new Error(data.detail || data.message || '统一登录失败，请重试');
+            }
+            const safeNext = casdoorNext.startsWith('/') && !casdoorNext.startsWith('//') ? casdoorNext : '/';
+            setSession(data.token, data.user, Boolean(data.remember_me));
+            navigate(safeNext, { replace: true });
+          })
+          .catch((err) => {
+            setLoginError(err.message || '统一登录失败，请重试');
+          })
+          .finally(() => setLoading(false));
+      } else if (casdoorError) {
+        const errorMap = {
+          state_invalid: '统一登录状态已失效，请重新登录',
+          account_disabled: '账号已被禁用，请联系管理员',
+          account_locked: '账号已被锁定，请稍后重试',
+          casdoor_denied: '已取消统一登录授权',
+          not_configured: '统一登录暂未配置',
+          casdoor_unavailable: '统一身份认证服务暂不可用，请稍后重试',
+          casdoor_failed: '统一身份认证失败，请重试',
+          session_failed: '创建登录会话失败，请重试',
+        };
+        setLoginError(errorMap[casdoorError] || '统一登录失败，请重试');
+        clearCasdoorHash();
+      }
+    }
+    return () => { cancelled = true; };
+  }, [navigate, setSession]);
+
+  // ---- Casdoor 统一登录跳转 ----
+  const handleCasdoorLogin = () => {
+    const next = new URLSearchParams(window.location.search).get('next') || '/';
+    window.location.href = `/api/auth/casdoor/login?next=${encodeURIComponent(next)}&remember_me=${rememberMe}`;
+  };
 
   // ---- 密码强度 ----
   const calcPasswordStrength = (pwd) => {
@@ -387,6 +453,23 @@ export default function LoginPage() {
                 >
                   登 录
                 </Button>
+                {casdoorEnabled && (
+                  <Button
+                    block
+                    size="large"
+                    icon={<SafetyCertificateOutlined />}
+                    onClick={handleCasdoorLogin}
+                    style={{
+                      marginTop: 12,
+                      height: 46,
+                      borderRadius: 10,
+                      fontSize: 15,
+                      fontWeight: 500,
+                    }}
+                  >
+                    使用统一身份认证登录
+                  </Button>
+                )}
               </Form>
               </div>
             ),

@@ -1023,6 +1023,10 @@ class User(Base):
     wechat_avatar = Column(String(500), nullable=True, comment="微信头像URL")
     wechat_bound = Column(Boolean, nullable=False, default=False, comment="是否由后台绑定（绑定后可授予管理员）")
 
+    # Casdoor 统一登录关联字段
+    casdoor_sub = Column(String(64), nullable=True, unique=True, index=True, comment="Casdoor 用户 sub")
+    casdoor_username = Column(String(100), nullable=True, comment="Casdoor 用户名")
+
     created_at = Column(DateTime, default=datetime.utcnow, comment="创建时间")
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, comment="更新时间")
 
@@ -1079,6 +1083,8 @@ def migrate_user_wechat_columns(engine):
         "wechat_avatar": "VARCHAR(500)",
         "wechat_bound": "BOOLEAN",
         "preferences": "JSON",
+        "casdoor_sub": "VARCHAR(64)",
+        "casdoor_username": "VARCHAR(100)",
     }
     allowed_types = set(allowed_columns.values())
     ident_re = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -1095,6 +1101,17 @@ def migrate_user_wechat_columns(engine):
             print(f"[migrate] users 表已添加字段 {name}")
         except Exception as e:  # noqa: BLE001
             print(f"[migrate] 添加字段 {name} 失败: {e}")
+
+    # 老库同样补建 casdoor_sub 唯一索引（SQLite 唯一索引允许多个 NULL），
+    # 防止并发首次登录重复建号/重复绑定。
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_casdoor_sub ON users (casdoor_sub)")
+            )
+        print("[migrate] users 表已确保 casdoor_sub 唯一索引")
+    except Exception as e:  # noqa: BLE001
+        print(f"[migrate] 创建 casdoor_sub 唯一索引失败: {e}")
 
 
 class LoginLog(Base):
