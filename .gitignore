@@ -65,7 +65,8 @@ Thumbs.db
 *.sqlite
 logs/
 cache/
-storage/
+# 仅忽略根目录运行时的 storage/，避免误伤源码目录 trendRadar/trendradar/storage/
+/storage/
 .pids/
 data/
 !app/data/
