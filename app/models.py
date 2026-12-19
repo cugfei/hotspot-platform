@@ -1024,7 +1024,7 @@ class User(Base):
     wechat_bound = Column(Boolean, nullable=False, default=False, comment="是否由后台绑定（绑定后可授予管理员）")
 
     # Casdoor 统一登录关联字段
-    casdoor_sub = Column(String(64), nullable=True, unique=True, index=True, comment="Casdoor 用户 sub")
+    casdoor_sub = Column(String(255), nullable=True, unique=True, index=True, comment="Casdoor 用户 sub")
     casdoor_username = Column(String(100), nullable=True, comment="Casdoor 用户名")
 
     created_at = Column(DateTime, default=datetime.utcnow, comment="创建时间")
@@ -1083,7 +1083,7 @@ def migrate_user_wechat_columns(engine):
         "wechat_avatar": "VARCHAR(500)",
         "wechat_bound": "BOOLEAN",
         "preferences": "JSON",
-        "casdoor_sub": "VARCHAR(64)",
+        "casdoor_sub": "VARCHAR(255)",
         "casdoor_username": "VARCHAR(100)",
     }
     allowed_types = set(allowed_columns.values())
@@ -1130,7 +1130,7 @@ class LoginLog(Base):
 class UserSession(Base):
     """登录会话表 - 取代内存 sessions 字典，支持多进程/服务重启后依然有效。
 
-    单点登录、退出其他设备、并发会话管理均基于此表，而非易失的内存结构。
+    单点登录、退出其他设备、并发会话管理均基于此表，而非易失性的内存结构。
     """
     __tablename__ = "user_sessions"
 
@@ -1141,6 +1141,21 @@ class UserSession(Base):
     expires_at = Column(DateTime, nullable=False, index=True, comment="过期时间")
     ip = Column(String(45), nullable=True, comment="登录 IP")
     user_agent = Column(Text, nullable=True, comment="登录 UA")
+
+
+class CasdoorExchangeCode(Base):
+    """Casdoor 登录一次性短码表（持久化到 SQLite，支持多 worker 与原子消费）。"""
+    __tablename__ = "casdoor_exchange_codes"
+
+    code_hash = Column(String(64), primary_key=True, comment="短码 sha256")
+    username = Column(String(50), nullable=False, comment="本地用户名")
+    remember_me = Column(Boolean, nullable=False, default=False, comment="是否记住登录")
+    bind_hash = Column(String(64), nullable=False, comment="绑定 Cookie 值的 sha256")
+    next_path = Column(String(500), nullable=True, comment="登录后跳转路径")
+    ip = Column(String(45), nullable=True, comment="登录 IP")
+    user_agent = Column(Text, nullable=True, comment="登录 UA")
+    expires_at = Column(DateTime, nullable=False, index=True, comment="过期时间")
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, comment="创建时间")
 
 
 # ========== 用户管理与权限控制（RBAC）相关模型 ==========

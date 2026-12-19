@@ -22,6 +22,8 @@ dependencies = [
     "python-multipart>=0.0.6",
     "bcrypt>=4.2.0",
     "paramiko>=5.0.0",
+    "joserfc>=1.0.0",
+    "python-dotenv>=1.0.0",
 ]
 
 [project.scripts]
@@ -47,7 +49,7 @@ dev = [
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
-testpaths = ["hot_content_bridge/tests"]
+testpaths = ["hot_content_bridge/tests", "app/tests"]
 
 [tool.ruff]
 # 项目为既有代码快照，保持现状：只保留真正的错误类检查（语法错误、未定义名称）。

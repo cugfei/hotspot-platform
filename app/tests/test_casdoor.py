@@ -5,8 +5,13 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import importlib.util
+import inspect
+import json
+import logging
 import time
 from datetime import datetime, timedelta
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -22,7 +27,14 @@ from sqlalchemy.pool import StaticPool
 from app.api import auth as auth_api
 from app.api import casdoor as casdoor_api
 from app.core.database import get_db
-from app.models import Base, LoginLog, User, UserSession, migrate_user_wechat_columns
+from app.models import (
+    Base,
+    CasdoorExchangeCode,
+    LoginLog,
+    User,
+    UserSession,
+    migrate_user_wechat_columns,
+)
 from app.services import casdoor_service as svc_mod
 from app.services.casdoor_service import (
     CasdoorConfig,
@@ -200,7 +212,10 @@ def db_session():
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
-    Base.metadata.create_all(engine, tables=[User.__table__, UserSession.__table__, LoginLog.__table__])
+    Base.metadata.create_all(
+        engine,
+        tables=[User.__table__, UserSession.__table__, LoginLog.__table__, CasdoorExchangeCode.__table__],
+    )
     Session = sessionmaker(bind=engine)
     db = Session()
     try:
@@ -261,18 +276,28 @@ def test_map_user_does_not_takeover_unlinked_same_name_account(db_session):
     assert db_session.query(User).count() == 2
 
 
-def test_map_user_existing_casdoor_user_syncs_role(db_session):
+def test_map_user_existing_casdoor_user_preserves_role_when_not_whitelisted(db_session):
     cfg = _make_config()
     claims = _claims(sub="sub-1", name="admin", isAdmin=True)
     user = map_casdoor_user(db_session, claims, _userinfo(), cfg)
     assert user.role == "super_admin"
 
-    # 移除白名单后再次登录应降级为普通用户
+    # 非白名单老用户不再被每次登录降级，保留管理员手动提升的本地角色
     cfg2 = _make_config(super_admin_users=frozenset())
     user2 = map_casdoor_user(db_session, claims, _userinfo(), cfg2)
     assert user2.username == user.username
-    assert user2.role == "user"
+    assert user2.role == "super_admin"
     assert db_session.query(User).count() == 1
+
+
+def test_map_user_existing_normal_user_promoted_when_whitelisted(db_session):
+    cfg = _make_config(super_admin_users=frozenset())
+    claims = _claims(sub="sub-1", name="admin", isAdmin=True)
+    user = map_casdoor_user(db_session, claims, _userinfo(), cfg)
+    assert user.role == "user"
+    cfg2 = _make_config(super_admin_users=frozenset({"admin"}))
+    user2 = map_casdoor_user(db_session, claims, _userinfo(), cfg2)
+    assert user2.role == "super_admin"
 
 
 def test_map_user_uses_preferred_username_not_display_name(db_session):
@@ -371,7 +396,6 @@ def test_migration_adds_casdoor_columns_and_unique_index():
 
 @pytest.fixture()
 def app_client(monkeypatch, db_session):
-    casdoor_api._reset_exchange_codes()
     svc = CasdoorService(_make_config())
     monkeypatch.setattr(casdoor_api, "get_casdoor_service", lambda: svc)
 
@@ -387,7 +411,6 @@ def app_client(monkeypatch, db_session):
     client.svc = svc
     client.db = db_session
     yield client
-    casdoor_api._reset_exchange_codes()
 
 
 def test_status_disabled_and_enabled(app_client, monkeypatch):
@@ -508,8 +531,14 @@ def test_exchange_expired_code_rejected(app_client, monkeypatch):
     claims = _claims(sub="sub-admin", name="admin", isAdmin=True)
     resp, _, _ = _prepare_callback(app_client, monkeypatch, claims, _userinfo(sub="sub-admin"))
     code, _ = _extract_exchange_code(resp.headers["location"])
-    with casdoor_api._EXCHANGE_LOCK:
-        casdoor_api._EXCHANGE_CODES[code]["expires_at"] = time.time() - 1
+    row = (
+        app_client.db.query(CasdoorExchangeCode)
+        .filter(CasdoorExchangeCode.code_hash == casdoor_api._hash_exchange_code(code))
+        .first()
+    )
+    assert row is not None
+    row.expires_at = datetime.utcnow() - timedelta(seconds=1)
+    app_client.db.commit()
     r = app_client.post("/api/auth/casdoor/exchange", json={"code": code})
     assert r.status_code == 400
 
@@ -657,3 +686,453 @@ def test_callback_exchange_failure(app_client, monkeypatch):
     resp = app_client.get(f"/api/auth/casdoor/callback?code=abc&state={payload['state']}")
     assert resp.status_code == 302
     assert resp.headers["location"].endswith("#casdoor_error=casdoor_failed")
+
+
+# ================= PR #1 评审修复回归测试 =================
+
+
+def test_casdoor_routes_are_sync_def():
+    for fn in (
+        casdoor_api.casdoor_status,
+        casdoor_api.casdoor_login,
+        casdoor_api.casdoor_callback,
+        casdoor_api.casdoor_exchange,
+        casdoor_api.casdoor_logout,
+    ):
+        assert not inspect.iscoroutinefunction(fn), f"{fn.__name__} 应为同步 def"
+
+
+def test_state_cookie_requires_nonce():
+    svc = CasdoorService(_make_config())
+    now = int(time.time())
+    payload = {
+        "state": "s-1",
+        "code_verifier": "v-1",
+        "next": "/",
+        "remember_me": False,
+        "redirect_uri": "http://localhost:8000/api/auth/casdoor/callback",
+        "bind": "b-1",
+        "ts": now,
+    }
+    raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    b64 = svc_mod._b64url_encode(raw)
+    cookie = f"{b64}.{svc._sign(b64)}"
+    with pytest.raises(CasdoorError):
+        svc.verify_state_cookie(cookie)
+
+
+def test_exchange_codes_sqlite_persist_atomic_and_cleanup(db_session):
+    from sqlalchemy.orm import sessionmaker
+
+    code = casdoor_api._issue_exchange_code(
+        db_session,
+        username="alice",
+        remember_me=True,
+        bind="bind-secret",
+        next_path="/abc",
+        ip="127.0.0.1",
+        ua="pytest",
+    )
+    row = db_session.query(CasdoorExchangeCode).first()
+    assert row is not None
+    assert row.code_hash == casdoor_api._hash_exchange_code(code)
+    assert row.code_hash != code  # 不存明文短码
+
+    # 另一个独立 Session（模拟另一 worker）可消费，且绑定不匹配不会消费
+    Session2 = sessionmaker(bind=db_session.get_bind())
+    db2 = Session2()
+    try:
+        with pytest.raises(CasdoorError):
+            casdoor_api._consume_exchange_code(db2, code, "wrong-bind")
+        assert db2.query(CasdoorExchangeCode).count() == 1
+        entry = casdoor_api._consume_exchange_code(db2, code, "bind-secret")
+        assert entry["username"] == "alice"
+        assert entry["remember_me"] is True
+        assert entry["next_path"] == "/abc"
+        assert db2.query(CasdoorExchangeCode).count() == 0
+        # 单次原子消费：再次消费失败
+        with pytest.raises(CasdoorError):
+            casdoor_api._consume_exchange_code(db_session, code, "bind-secret")
+    finally:
+        db2.close()
+
+
+def test_exchange_codes_expired_cleanup(db_session):
+    now = casdoor_api._utcnow_naive()
+    expired = CasdoorExchangeCode(
+        code_hash=casdoor_api._hash_exchange_code("expired-code"),
+        username="alice",
+        remember_me=False,
+        bind_hash=casdoor_api._hash_binding("b"),
+        next_path="/",
+        expires_at=now - timedelta(seconds=5),
+        created_at=now - timedelta(minutes=5),
+    )
+    db_session.add(expired)
+    db_session.commit()
+    deleted = casdoor_api._cleanup_expired_exchange_codes(db_session)
+    assert deleted == 1
+    assert db_session.query(CasdoorExchangeCode).count() == 0
+
+    # 颁发新短码时也会顺带清理过期记录
+    db_session.add(
+        CasdoorExchangeCode(
+            code_hash=casdoor_api._hash_exchange_code("expired-code-2"),
+            username="alice",
+            remember_me=False,
+            bind_hash=casdoor_api._hash_binding("b"),
+            next_path="/",
+            expires_at=now - timedelta(seconds=5),
+            created_at=now - timedelta(minutes=5),
+        )
+    )
+    db_session.commit()
+    casdoor_api._issue_exchange_code(db_session, "alice", False, "b2", "/", None, "")
+    rows = db_session.query(CasdoorExchangeCode).all()
+    assert len(rows) == 1
+    assert rows[0].username == "alice"
+
+
+def test_validate_id_token_refreshes_jwks_on_rotation(monkeypatch):
+    old_key = RSAKey.generate_key(2048, parameters={"kid": "old"})
+    new_key = RSAKey.generate_key(2048, parameters={"kid": "new"})
+    svc = CasdoorService(_make_config())
+    monkeypatch.setattr(svc, "get_discovery", lambda force=False: _fake_discovery())
+    calls = []
+
+    def fake_get_jwks(force=False):
+        calls.append(force)
+        if force:
+            return {"keys": [new_key.as_dict(private=False)]}
+        return {"keys": [old_key.as_dict(private=False)]}
+
+    monkeypatch.setattr(svc, "get_jwks", fake_get_jwks)
+    token = jwt.encode({"alg": "RS256", "kid": "new"}, _claims(), new_key)
+    claims = svc.validate_id_token(token, nonce="n-1")
+    assert claims["sub"] == "sub-1"
+    assert calls == [False, True]
+
+
+def test_validate_id_token_jwks_refresh_retry_fails_twice(monkeypatch):
+    old_key = RSAKey.generate_key(2048, parameters={"kid": "old"})
+    new_key = RSAKey.generate_key(2048, parameters={"kid": "new"})
+    svc = CasdoorService(_make_config())
+    monkeypatch.setattr(svc, "get_discovery", lambda force=False: _fake_discovery())
+    calls = []
+
+    def fake_get_jwks(force=False):
+        calls.append(force)
+        return {"keys": [old_key.as_dict(private=False)]}
+
+    monkeypatch.setattr(svc, "get_jwks", fake_get_jwks)
+    token = jwt.encode({"alg": "RS256", "kid": "new"}, _claims(), new_key)
+    with pytest.raises(CasdoorError):
+        svc.validate_id_token(token, nonce="n-1")
+    assert calls == [False, True]
+
+
+def test_validate_id_token_multi_aud_requires_matching_azp(monkeypatch, rsa_key):
+    svc = _service_with_keys(monkeypatch, rsa_key)
+    ok_token = _sign_id_token(rsa_key, _claims(aud=["test-client", "other-client"], azp="test-client"))
+    assert svc.validate_id_token(ok_token, nonce="n-1")["sub"] == "sub-1"
+
+    bad_azp = _sign_id_token(rsa_key, _claims(aud=["test-client", "other-client"], azp="other-client"))
+    with pytest.raises(CasdoorError):
+        svc.validate_id_token(bad_azp, nonce="n-1")
+
+    missing_azp_claims = _claims(aud=["test-client", "other-client"])
+    missing_azp = _sign_id_token(rsa_key, missing_azp_claims)
+    with pytest.raises(CasdoorError):
+        svc.validate_id_token(missing_azp, nonce="n-1")
+
+
+class _FakeHttpResponse:
+    def __init__(self, data: dict):
+        self._data = data
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return self._data
+
+
+def test_discovery_requires_same_origin_http_endpoints(monkeypatch):
+    svc = CasdoorService(_make_config())
+
+    monkeypatch.setattr(svc_mod.httpx, "get", lambda url, timeout=15: _FakeHttpResponse(_fake_discovery()))
+    assert svc.get_discovery(force=True)["issuer"] == "https://sso.example.com"
+
+    bad = _fake_discovery()
+    bad["authorization_endpoint"] = "https://evil.example.com/login/oauth/authorize"
+    svc2 = CasdoorService(_make_config())
+    monkeypatch.setattr(svc_mod.httpx, "get", lambda url, timeout=15: _FakeHttpResponse(bad))
+    with pytest.raises(CasdoorError):
+        svc2.get_discovery(force=True)
+
+    bad_scheme = _fake_discovery()
+    bad_scheme["jwks_uri"] = "ftp://sso.example.com/.well-known/jwks"
+    svc3 = CasdoorService(_make_config())
+    monkeypatch.setattr(svc_mod.httpx, "get", lambda url, timeout=15: _FakeHttpResponse(bad_scheme))
+    with pytest.raises(CasdoorError):
+        svc3.get_discovery(force=True)
+
+    # 不同端口视为不同源
+    bad_port = _fake_discovery()
+    bad_port["token_endpoint"] = "https://sso.example.com:8443/api/login/oauth/access_token"
+    svc4 = CasdoorService(_make_config())
+    monkeypatch.setattr(svc_mod.httpx, "get", lambda url, timeout=15: _FakeHttpResponse(bad_port))
+    with pytest.raises(CasdoorError):
+        svc4.get_discovery(force=True)
+
+
+def test_cookie_secure_with_forwarded_proto_and_https_redirect(app_client, monkeypatch):
+    monkeypatch.setattr(app_client.svc, "get_discovery", lambda force=False: _fake_discovery())
+    resp = app_client.get("/api/auth/casdoor/login", headers={"X-Forwarded-Proto": "https"})
+    set_cookies = resp.headers.get_list("set-cookie")
+    state_cookie = [c for c in set_cookies if c.startswith("casdoor_oauth_state=")]
+    binding_cookie = [c for c in set_cookies if c.startswith(BINDING_COOKIE + "=")]
+    assert state_cookie and "Secure" in state_cookie[0]
+    assert binding_cookie and "Secure" in binding_cookie[0]
+
+    # 无 X-Forwarded-Proto 且 redirect_uri 为 http 时不应带 Secure
+    resp_http = app_client.get("/api/auth/casdoor/login")
+    http_cookies = resp_http.headers.get_list("set-cookie")
+    assert all("Secure" not in c for c in http_cookies)
+
+    # redirect_uri 为 https 时也带 Secure
+    https_svc = CasdoorService(
+        _make_config(redirect_uri="https://app.example.com/api/auth/casdoor/callback")
+    )
+    monkeypatch.setattr(casdoor_api, "get_casdoor_service", lambda: https_svc)
+    monkeypatch.setattr(https_svc, "get_discovery", lambda force=False: _fake_discovery())
+    resp_https = app_client.get("/api/auth/casdoor/login")
+    https_cookies = resp_https.headers.get_list("set-cookie")
+    assert https_cookies and all("Secure" in c for c in https_cookies)
+
+
+def test_delete_cookie_secure_matches_set_cookie(app_client, monkeypatch):
+    svc = app_client.svc
+    monkeypatch.setattr(svc, "get_discovery", lambda force=False: _fake_discovery())
+    login_resp = app_client.get("/api/auth/casdoor/login")
+    state_cookie = login_resp.cookies.get("casdoor_oauth_state")
+    binding = login_resp.cookies.get(BINDING_COOKIE)
+    payload = svc.verify_state_cookie(state_cookie)
+
+    monkeypatch.setattr(svc, "exchange_code", lambda **kwargs: {"access_token": "at", "id_token": "idt"})
+    monkeypatch.setattr(svc, "validate_id_token", lambda id_token, nonce=None: _claims(sub="sub-1", name="admin"))
+    monkeypatch.setattr(svc, "fetch_userinfo", lambda access_token: _userinfo())
+    app_client.cookies.set("casdoor_oauth_state", state_cookie, path="/api/auth/casdoor")
+    app_client.cookies.set(BINDING_COOKIE, binding, path="/api/auth/casdoor")
+
+    cb = app_client.get(
+        f"/api/auth/casdoor/callback?code=abc&state={payload['state']}",
+        headers={"X-Forwarded-Proto": "https"},
+    )
+    assert cb.status_code == 302
+    cb_cookies = cb.headers.get_list("set-cookie")
+    state_del = [c for c in cb_cookies if c.startswith("casdoor_oauth_state=")]
+    assert state_del and "Secure" in state_del[0]
+
+    code, _ = _extract_exchange_code(cb.headers["location"])
+    r = app_client.post(
+        "/api/auth/casdoor/exchange",
+        json={"code": code},
+        headers={"X-Forwarded-Proto": "https"},
+    )
+    assert r.status_code == 200
+    ex_cookies = r.headers.get_list("set-cookie")
+    bind_del = [c for c in ex_cookies if c.startswith(BINDING_COOKIE + "=")]
+    assert bind_del and "Secure" in bind_del[0]
+
+
+def test_state_secret_warning_when_missing(monkeypatch, caplog):
+    monkeypatch.setenv("CASDOOR_ENABLED", "true")
+    monkeypatch.setenv("CASDOOR_CLIENT_ID", "cid")
+    monkeypatch.setenv("CASDOOR_CLIENT_SECRET", "csecret")
+    monkeypatch.delenv("CASDOOR_STATE_SECRET", raising=False)
+    with caplog.at_level(logging.WARNING, logger=svc_mod.__name__):
+        cfg = CasdoorConfig.from_env()
+    assert cfg.state_secret == "csecret"
+    assert any("CASDOOR_STATE_SECRET" in r.getMessage() for r in caplog.records)
+
+
+def test_service_cache_key_covers_full_config(monkeypatch):
+    monkeypatch.setenv("CASDOOR_ENABLED", "true")
+    monkeypatch.setenv("CASDOOR_ENDPOINT", "https://sso.example.com")
+    monkeypatch.setenv("CASDOOR_CLIENT_ID", "cid")
+    monkeypatch.setenv("CASDOOR_CLIENT_SECRET", "secret-1")
+    monkeypatch.setenv("CASDOOR_ORGANIZATION", "built-in")
+    monkeypatch.setenv("CASDOOR_APPLICATION", "hotspot-platform")
+    monkeypatch.setenv("CASDOOR_REDIRECT_URI", "http://localhost:8000/api/auth/casdoor/callback")
+    monkeypatch.setenv("CASDOOR_SCOPES", "openid profile email")
+    monkeypatch.setenv("CASDOOR_STATE_SECRET", "state-secret")
+    monkeypatch.setenv("CASDOOR_SUPER_ADMIN_USERS", "admin")
+    svc_mod._service_cache.clear()
+    try:
+        s1 = svc_mod.get_casdoor_service()
+        monkeypatch.setenv("CASDOOR_SCOPES", "openid profile")
+        s2 = svc_mod.get_casdoor_service()
+        assert s2 is not s1
+        monkeypatch.setenv("CASDOOR_CLIENT_SECRET", "secret-2")
+        s3 = svc_mod.get_casdoor_service()
+        assert s3 is not s2
+        monkeypatch.setenv("CASDOOR_SUPER_ADMIN_USERS", "admin,ops")
+        s4 = svc_mod.get_casdoor_service()
+        assert s4 is not s3
+        monkeypatch.setenv("CASDOOR_STATE_SECRET", "state-secret-2")
+        s5 = svc_mod.get_casdoor_service()
+        assert s5 is not s4
+    finally:
+        svc_mod._service_cache.clear()
+
+
+def test_map_user_sanitizes_email_and_avatar(db_session):
+    cfg = _make_config()
+    claims = _claims(sub="sub-e", name="eve", isAdmin=False)
+    userinfo = _userinfo(
+        sub="sub-e",
+        preferred_username="eve",
+        email="not-an-email",
+        picture="javascript:alert(1)",
+    )
+    user = map_casdoor_user(db_session, claims, userinfo, cfg)
+    assert user.email is None
+    assert user.avatar is None
+
+    claims2 = _claims(sub="sub-e2", name="eve2", isAdmin=False)
+    userinfo2 = _userinfo(
+        sub="sub-e2",
+        preferred_username="eve2",
+        email="eve2@example.com",
+        picture="https://cdn.example.com/a.png",
+    )
+    user2 = map_casdoor_user(db_session, claims2, userinfo2, cfg)
+    assert user2.email == "eve2@example.com"
+    assert user2.avatar == "https://cdn.example.com/a.png"
+
+    # 已存在用户收到非法邮箱/头像时不覆盖原值
+    userinfo3 = _userinfo(
+        sub="sub-e2",
+        preferred_username="eve2",
+        email="still-not-an-email",
+        picture="data:image/png;base64,xxx",
+    )
+    user3 = map_casdoor_user(db_session, claims2, userinfo3, cfg)
+    assert user3.email == "eve2@example.com"
+    assert user3.avatar == "https://cdn.example.com/a.png"
+
+
+def test_casdoor_sub_column_length():
+    assert User.__table__.c.casdoor_sub.type.length == 255
+
+
+def _load_provision_module():
+    path = Path(__file__).resolve().parents[2] / "scripts" / "casdoor_provision.py"
+    spec = importlib.util.spec_from_file_location("casdoor_provision_test", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class _DummyClient:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+def _setup_provision(monkeypatch, tmp_path, mod, app: dict):
+    monkeypatch.setattr(mod, "ENV_PATH", tmp_path / ".env")
+    monkeypatch.setattr(mod, "ENDPOINT", "https://sso.example.com")
+    monkeypatch.setattr(mod, "REDIRECT_URI", "http://localhost:8000/api/auth/casdoor/callback")
+    monkeypatch.setattr(mod, "REDIRECT_URIS", ["http://localhost:8000/api/auth/casdoor/callback"])
+    monkeypatch.setenv("CASDOOR_ADMIN_USER", "admin")
+    monkeypatch.setenv("CASDOOR_ADMIN_PASSWORD", "pw")
+    state = {"app": dict(app), "updates": []}
+    monkeypatch.setattr(mod, "_login", lambda client, u, p: None)
+
+    def fake_get(client, app_id):
+        return dict(state["app"])
+
+    def fake_update(client, app_id, payload):
+        state["updates"].append(dict(payload))
+        state["app"] = dict(payload)
+
+    monkeypatch.setattr(mod, "_get_application", fake_get)
+    monkeypatch.setattr(mod, "_update_application", fake_update)
+    monkeypatch.setattr(mod.httpx, "Client", lambda *a, **k: _DummyClient())
+    return state
+
+
+def test_provision_masked_secret_refuses_reset_without_flag(tmp_path, monkeypatch, capsys):
+    mod = _load_provision_module()
+    app = {
+        "owner": "admin",
+        "name": "hotspot-platform",
+        "clientId": "cid",
+        "clientSecret": "***",
+        "redirectUris": ["http://localhost:8000/api/auth/casdoor/callback"],
+        "grantTypes": ["authorization_code", "refresh_token"],
+    }
+    state = _setup_provision(monkeypatch, tmp_path, mod, app)
+    rc = mod.main([])
+    captured = capsys.readouterr()
+    assert rc != 0
+    assert state["updates"] == []
+    assert not (tmp_path / ".env").exists()
+    assert "--rotate-secret" in captured.err
+
+
+def test_provision_rotate_secret_only_with_flag_and_no_secret_output(tmp_path, monkeypatch, capsys):
+    mod = _load_provision_module()
+    app = {
+        "owner": "admin",
+        "name": "hotspot-platform",
+        "clientId": "cid",
+        "clientSecret": "***",
+        "redirectUris": ["http://localhost:8000/api/auth/casdoor/callback"],
+        "grantTypes": ["authorization_code", "refresh_token"],
+    }
+    state = _setup_provision(monkeypatch, tmp_path, mod, app)
+    rc = mod.main(["--rotate-secret"])
+    captured = capsys.readouterr()
+    assert rc == 0
+    assert len(state["updates"]) == 1
+    new_secret = state["updates"][0]["clientSecret"]
+    assert new_secret and new_secret != "***"
+    env_text = (tmp_path / ".env").read_text(encoding="utf-8")
+    assert f"CASDOOR_CLIENT_SECRET={new_secret}" in env_text
+    assert new_secret not in captured.out
+    assert new_secret not in captured.err
+    assert new_secret[:6] not in captured.out
+    assert "client_secret=rotated" in captured.out
+
+
+def test_provision_keeps_existing_secret_without_flag(tmp_path, monkeypatch, capsys):
+    mod = _load_provision_module()
+    app = {
+        "owner": "admin",
+        "name": "hotspot-platform",
+        "clientId": "cid",
+        "clientSecret": "existing-secret-value",
+        "redirectUris": ["http://localhost:8000/api/auth/casdoor/callback"],
+        "grantTypes": ["authorization_code", "refresh_token"],
+    }
+    state = _setup_provision(monkeypatch, tmp_path, mod, app)
+    rc = mod.main([])
+    captured = capsys.readouterr()
+    assert rc == 0
+    assert state["updates"] == []
+    env_text = (tmp_path / ".env").read_text(encoding="utf-8")
+    assert "CASDOOR_CLIENT_SECRET=existing-secret-value" in env_text
+    assert "existing-secret-value" not in captured.out
+    assert "client_secret=configured" in captured.out
+
+
+def test_provision_script_has_no_hardcoded_mixed_redirects():
+    path = Path(__file__).resolve().parents[2] / "scripts" / "casdoor_provision.py"
+    text = path.read_text(encoding="utf-8")
+    assert "hotplat.isxrtv.cn" not in text
+    assert "127.0.0.1:5173" not in text

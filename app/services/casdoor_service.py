@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 
@@ -79,6 +79,12 @@ class CasdoorConfig:
         client_secret = (os.environ.get("CASDOOR_CLIENT_SECRET") or "").strip()
         raw_enabled = (os.environ.get("CASDOOR_ENABLED") or "").strip().lower()
         enabled_flag = raw_enabled in ("1", "true", "yes", "on")
+        raw_state_secret = (os.environ.get("CASDOOR_STATE_SECRET") or "").strip()
+        if not raw_state_secret:
+            logger.warning(
+                "CASDOOR_STATE_SECRET 未配置，将回退使用 client_secret 作为 state Cookie 签名密钥；"
+                "生产环境建议配置独立的随机密钥"
+            )
         return cls(
             enabled=bool(enabled_flag and client_id and client_secret),
             endpoint=endpoint,
@@ -91,7 +97,7 @@ class CasdoorConfig:
                 or "http://localhost:8000/api/auth/casdoor/callback"
             ).strip(),
             scopes=(os.environ.get("CASDOOR_SCOPES") or "openid profile email").strip(),
-            state_secret=(os.environ.get("CASDOOR_STATE_SECRET") or client_secret or "casdoor-state-fallback").strip(),
+            state_secret=(raw_state_secret or client_secret or "casdoor-state-fallback").strip(),
             super_admin_users=_parse_super_admin_users(os.environ.get("CASDOOR_SUPER_ADMIN_USERS")),
         )
 
@@ -129,6 +135,36 @@ def _b64url_decode(text: str) -> bytes:
 def _pkce_challenge(verifier: str) -> str:
     digest = hashlib.sha256(verifier.encode("ascii")).digest()
     return _b64url_encode(digest)
+
+
+def _url_origin(url: Any) -> Optional[tuple[str, str, int]]:
+    try:
+        parts = urlsplit(str(url))
+        if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+            return None
+        port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
+        return (parts.scheme.lower(), parts.hostname.lower(), port)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _validate_discovery_endpoints(data: dict, endpoint: str) -> None:
+    base_origin = _url_origin(endpoint)
+    if base_origin is None:
+        raise CasdoorError("CASDOOR_ENDPOINT 必须是合法的 http(s) URL")
+    for key in ("authorization_endpoint", "token_endpoint", "userinfo_endpoint", "jwks_uri"):
+        value = data.get(key)
+        origin = _url_origin(value)
+        if origin is None:
+            raise CasdoorError(f"Casdoor OIDC 端点 {key} 不是合法的 http(s) URL")
+        if origin != base_origin:
+            raise CasdoorError(f"Casdoor OIDC 端点 {key} 与 CASDOOR_ENDPOINT 不同源")
+    for key in ("issuer", "end_session_endpoint"):
+        value = data.get(key)
+        if value:
+            origin = _url_origin(value)
+            if origin is None or origin != base_origin:
+                raise CasdoorError(f"Casdoor OIDC 字段 {key} 与 CASDOOR_ENDPOINT 不同源")
 
 
 def sanitize_next(next_path: Optional[str]) -> str:
@@ -178,6 +214,7 @@ class CasdoorService:
         for key in ("authorization_endpoint", "token_endpoint", "userinfo_endpoint", "jwks_uri", "issuer"):
             if not data.get(key):
                 raise CasdoorError(f"Casdoor OIDC 配置缺少字段: {key}")
+        _validate_discovery_endpoints(data, self.config.endpoint)
         with self._lock:
             self._discovery_cache[url] = (now + DISCOVERY_TTL_SECONDS, data)
         return data
@@ -252,7 +289,12 @@ class CasdoorService:
         ts = int(payload.get("ts") or 0)
         if not ts or abs(int(time.time()) - ts) > STATE_TTL_SECONDS:
             raise CasdoorError("state_invalid")
-        if not payload.get("state") or not payload.get("code_verifier") or not payload.get("bind"):
+        if (
+            not payload.get("state")
+            or not payload.get("code_verifier")
+            or not payload.get("bind")
+            or not payload.get("nonce")
+        ):
             raise CasdoorError("state_invalid")
         return payload
 
@@ -319,20 +361,37 @@ class CasdoorService:
         if not id_token:
             raise CasdoorError("Casdoor 未返回 id_token")
         discovery = self.get_discovery()
-        jwks = self.get_jwks()
-        try:
-            from joserfc import jwt
-            from joserfc.jwk import KeySet
 
-            key_set = KeySet.import_key_set(jwks)
-            token = jwt.decode(
-                id_token,
-                key_set,
-                algorithms=["RS256", "RS384", "RS512", "ES256", "ES384", "ES512", "PS256", "PS384", "PS512"],
-            )
-            claims = dict(token.claims)
-        except Exception as exc:  # noqa: BLE001
-            raise CasdoorError(f"id_token 校验失败: {exc}") from exc
+        claims: Optional[dict] = None
+        last_exc: Optional[Exception] = None
+        for attempt in (0, 1):
+            try:
+                current_jwks = self.get_jwks(force=(attempt == 1))
+            except CasdoorError as exc:
+                last_exc = exc
+                if attempt == 0:
+                    continue
+                raise
+            try:
+                from joserfc import jwt
+                from joserfc.jwk import KeySet
+
+                key_set = KeySet.import_key_set(current_jwks)
+                token = jwt.decode(
+                    id_token,
+                    key_set,
+                    algorithms=["RS256", "RS384", "RS512", "ES256", "ES384", "ES512", "PS256", "PS384", "PS512"],
+                )
+                claims = dict(token.claims)
+                break
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+                if attempt == 0:
+                    logger.info("id_token 解签失败，强制刷新 JWKS 后重试一次: %s", exc)
+                    continue
+                raise CasdoorError(f"id_token 校验失败: {exc}") from exc
+        if claims is None:
+            raise CasdoorError(f"id_token 校验失败: {last_exc}")
 
         now = int(time.time())
         leeway = 60
@@ -350,10 +409,21 @@ class CasdoorService:
         token_iss = str(claims.get("iss") or "").rstrip("/")
         if issuer and token_iss != issuer:
             raise CasdoorError("id_token iss 不匹配")
+
         aud = claims.get("aud")
-        aud_list = aud if isinstance(aud, list) else [aud]
-        if self.config.client_id not in [str(a) for a in aud_list if a is not None]:
+        if isinstance(aud, list):
+            aud_list = [str(a) for a in aud if a is not None]
+        elif aud is not None:
+            aud_list = [str(aud)]
+        else:
+            aud_list = []
+        if self.config.client_id not in aud_list:
             raise CasdoorError("id_token aud 不匹配")
+        if len(aud_list) > 1:
+            azp = claims.get("azp")
+            if not azp or not hmac.compare_digest(str(azp), self.config.client_id):
+                raise CasdoorError("id_token azp 不匹配")
+
         if nonce:
             token_nonce = claims.get("nonce")
             if not token_nonce or not hmac.compare_digest(str(token_nonce), str(nonce)):
@@ -399,6 +469,33 @@ class CasdoorService:
 
 
 # ---------- 本地用户映射 ----------
+
+EMAIL_RE = re.compile(r"^[^@]+@[^@]+\.[^@]+$")
+
+
+def _sanitize_email(value: Any) -> Optional[str]:
+    if not value:
+        return None
+    text = str(value).strip()
+    if not text or len(text) > 255 or not EMAIL_RE.match(text):
+        return None
+    return text
+
+
+def _sanitize_avatar(value: Any) -> Optional[str]:
+    if not value:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        parts = urlsplit(text)
+    except Exception:  # noqa: BLE001
+        return None
+    if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
+        return None
+    return text
+
 
 def _sanitize_username(raw: str, sub: str) -> str:
     base = (raw or "").strip()
@@ -488,14 +585,13 @@ def map_casdoor_user(db, claims: dict, userinfo: dict, config: Optional[CasdoorC
         or casdoor_username
         or "Casdoor用户"
     ).strip()
-    email = str(userinfo.get("email") or claims.get("email") or "").strip() or None
-    avatar = str(
+    email = _sanitize_email(userinfo.get("email") or claims.get("email"))
+    avatar = _sanitize_avatar(
         claims.get("avatar")
         or claims.get("permanentAvatar")
         or userinfo.get("picture")
         or userinfo.get("avatar")
-        or ""
-    ).strip() or None
+    )
 
     user = db.query(User).filter(User.casdoor_sub == sub).first()
     if user:
@@ -504,7 +600,9 @@ def map_casdoor_user(db, claims: dict, userinfo: dict, config: Optional[CasdoorC
         if user.locked_until and user.locked_until > _utcnow_naive():
             raise CasdoorForbidden("本地账号已被锁定")
         user.casdoor_username = casdoor_username
-        user.role = "super_admin" if is_admin else "user"
+        if is_admin:
+            user.role = "super_admin"
+        # 非白名单老用户保留现有本地角色，避免覆盖管理员手动提升的权限
         if display_name and display_name != user.nickname:
             user.nickname = display_name
         if email and email != user.email:
@@ -560,9 +658,19 @@ def get_casdoor_service() -> CasdoorService:
     """按当前环境配置返回服务实例（配置变化时自动重建，便于测试）。"""
     load_env()
     cfg = CasdoorConfig.from_env()
-    key = (
-        f"{cfg.endpoint}|{cfg.client_id}|{cfg.redirect_uri}|{cfg.enabled}|"
-        f"{cfg.organization}|{','.join(sorted(cfg.super_admin_users))}|{cfg.state_secret[:8]}"
+    key = "|".join(
+        [
+            str(cfg.enabled),
+            cfg.endpoint,
+            cfg.client_id,
+            hashlib.sha256(cfg.client_secret.encode("utf-8")).hexdigest(),
+            cfg.organization,
+            cfg.application,
+            cfg.redirect_uri,
+            cfg.scopes,
+            hashlib.sha256(cfg.state_secret.encode("utf-8")).hexdigest(),
+            ",".join(sorted(cfg.super_admin_users)),
+        ]
     )
     with _service_lock:
         svc = _service_cache.get(key)

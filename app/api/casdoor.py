@@ -6,6 +6,9 @@
 - GET  /api/auth/casdoor/callback  Casdoor 回调：换 code -> 校验 id_token/userinfo -> 映射本地用户 -> 颁发一次性短码
 - POST /api/auth/casdoor/exchange  前端用一次性短码 + HttpOnly 绑定 Cookie 换取会话 token
 - POST /api/auth/casdoor/logout    清除本地会话（可选返回 Casdoor 登出地址）
+
+所有路由均为同步 def，由 FastAPI 放入线程池执行，避免同步 SQLAlchemy / httpx 阻塞事件循环。
+一次性短码持久化到 SQLite（casdoor_exchange_codes），支持多 worker 部署与原子单次消费。
 """
 
 from __future__ import annotations
@@ -15,19 +18,18 @@ import hmac
 import logging
 import os
 import secrets
-import threading
-import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
+from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
 from app.api.auth import create_session, get_role_name, log_login_attempt
 from app.core.database import get_db
-from app.models import User, UserSession
+from app.models import CasdoorExchangeCode, User, UserSession
 from app.services.casdoor_service import (
     STATE_COOKIE_NAME,
     STATE_TTL_SECONDS,
@@ -48,10 +50,9 @@ BINDING_COOKIE_NAME = "casdoor_exchange_binding"
 BINDING_COOKIE_MAX_AGE = 900
 EXCHANGE_CODE_TTL_SECONDS = 120
 
-# 一次性短码存储：code -> {username, remember_me, bind_hash, next, expires_at, ip, ua}
-# 生产多进程部署可替换为 Redis；短码一次性消费且绑定发起登录时的 HttpOnly Cookie。
-_EXCHANGE_CODES: dict[str, dict] = {}
-_EXCHANGE_LOCK = threading.Lock()
+
+def _utcnow_naive() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def _frontend_login_path() -> str:
@@ -65,30 +66,56 @@ def _redirect_error(code: str) -> RedirectResponse:
     )
 
 
-def _cookie_secure(request: Request) -> bool:
-    return request.url.scheme == "https" or os.environ.get("CASDOOR_COOKIE_SECURE", "").lower() in ("1", "true", "yes")
+def _cookie_secure(request: Request, redirect_uri: str | None = None) -> bool:
+    """判定 Cookie 是否应带 Secure：兼容反代 X-Forwarded-Proto 与 https redirect_uri。"""
+    env_value = os.environ.get("CASDOOR_COOKIE_SECURE", "").strip().lower()
+    if env_value in ("1", "true", "yes", "on"):
+        return True
+    if env_value in ("0", "false", "no", "off"):
+        return False
+    if request.url.scheme == "https":
+        return True
+    forwarded = request.headers.get("x-forwarded-proto", "")
+    if forwarded.split(",")[0].strip().lower() == "https":
+        return True
+    if redirect_uri is None:
+        try:
+            redirect_uri = get_casdoor_service().config.redirect_uri
+        except Exception:  # noqa: BLE001
+            redirect_uri = ""
+    return bool(redirect_uri and str(redirect_uri).strip().lower().startswith("https://"))
 
 
-def _set_state_cookie(response: RedirectResponse, value: str, request: Request) -> None:
+def _set_state_cookie(response: Response, value: str, request: Request, redirect_uri: str) -> None:
     response.set_cookie(
         key=STATE_COOKIE_NAME,
         value=value,
         max_age=STATE_TTL_SECONDS,
         path=COOKIE_PATH,
         httponly=True,
-        secure=_cookie_secure(request),
+        secure=_cookie_secure(request, redirect_uri),
         samesite="lax",
     )
 
 
-def _set_binding_cookie(response: Response, value: str, request: Request) -> None:
+def _set_binding_cookie(response: Response, value: str, request: Request, redirect_uri: str) -> None:
     response.set_cookie(
         key=BINDING_COOKIE_NAME,
         value=value,
         max_age=BINDING_COOKIE_MAX_AGE,
         path=COOKIE_PATH,
         httponly=True,
-        secure=_cookie_secure(request),
+        secure=_cookie_secure(request, redirect_uri),
+        samesite="lax",
+    )
+
+
+def _delete_cookie(response: Response, key: str, request: Request, redirect_uri: str) -> None:
+    response.delete_cookie(
+        key=key,
+        path=COOKIE_PATH,
+        secure=_cookie_secure(request, redirect_uri),
+        httponly=True,
         samesite="lax",
     )
 
@@ -97,13 +124,29 @@ def _hash_binding(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
-def _cleanup_exchange_codes(now: float) -> None:
-    expired = [k for k, v in _EXCHANGE_CODES.items() if v["expires_at"] < now]
-    for key in expired:
-        _EXCHANGE_CODES.pop(key, None)
+def _hash_exchange_code(code: str) -> str:
+    return hashlib.sha256(code.encode("utf-8")).hexdigest()
+
+
+def _cleanup_expired_exchange_codes(db: Session, now: datetime | None = None) -> int:
+    """删除已过期的一次性短码（周期清理，避免表无限增长）。"""
+    now = now or _utcnow_naive()
+    try:
+        deleted = (
+            db.query(CasdoorExchangeCode)
+            .filter(CasdoorExchangeCode.expires_at < now)
+            .delete(synchronize_session=False)
+        )
+        db.commit()
+        return int(deleted or 0)
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        logger.warning("清理过期 Casdoor 短码失败", exc_info=True)
+        return 0
 
 
 def _issue_exchange_code(
+    db: Session,
     username: str,
     remember_me: bool,
     bind: str,
@@ -112,43 +155,72 @@ def _issue_exchange_code(
     ua: str,
 ) -> str:
     code = secrets.token_urlsafe(32)
-    now = time.time()
-    with _EXCHANGE_LOCK:
-        _cleanup_exchange_codes(now)
-        _EXCHANGE_CODES[code] = {
-            "username": username,
-            "remember_me": bool(remember_me),
-            "bind_hash": _hash_binding(bind),
-            "next": next_path,
-            "expires_at": now + EXCHANGE_CODE_TTL_SECONDS,
-            "ip": ip,
-            "ua": ua,
-        }
+    now = _utcnow_naive()
+    row = CasdoorExchangeCode(
+        code_hash=_hash_exchange_code(code),
+        username=username,
+        remember_me=bool(remember_me),
+        bind_hash=_hash_binding(bind),
+        next_path=next_path,
+        ip=ip,
+        user_agent=ua,
+        expires_at=now + timedelta(seconds=EXCHANGE_CODE_TTL_SECONDS),
+        created_at=now,
+    )
+    try:
+        # 顺带清理过期记录，避免短码表无限增长
+        db.query(CasdoorExchangeCode).filter(CasdoorExchangeCode.expires_at < now).delete(
+            synchronize_session=False
+        )
+        db.add(row)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
     return code
 
 
-def _consume_exchange_code(code: str, bind: str | None) -> dict:
-    if not code or not bind:
+def _consume_exchange_code(db: Session, code: str, bind: str | None) -> dict:
+    """原子消费一次性短码：DELETE ... RETURNING 保证多 worker 下仅一个请求成功。"""
+    if not code:
+        raise CasdoorError("invalid_code")
+    if not bind:
         raise CasdoorError("invalid_binding")
+    now = _utcnow_naive()
+    code_hash = _hash_exchange_code(code)
     bind_hash = _hash_binding(bind)
-    now = time.time()
-    with _EXCHANGE_LOCK:
-        entry = _EXCHANGE_CODES.get(code)
-        if entry is None:
-            raise CasdoorError("invalid_code")
-        if entry["expires_at"] < now:
-            _EXCHANGE_CODES.pop(code, None)
-            raise CasdoorError("expired_code")
-        if not hmac.compare_digest(entry["bind_hash"], bind_hash):
-            raise CasdoorError("invalid_binding")
-        _EXCHANGE_CODES.pop(code, None)
-        return entry
-
-
-def _reset_exchange_codes() -> None:
-    """测试辅助：清空一次性短码。"""
-    with _EXCHANGE_LOCK:
-        _EXCHANGE_CODES.clear()
+    stmt = (
+        delete(CasdoorExchangeCode)
+        .where(
+            CasdoorExchangeCode.code_hash == code_hash,
+            CasdoorExchangeCode.bind_hash == bind_hash,
+            CasdoorExchangeCode.expires_at > now,
+        )
+        .returning(
+            CasdoorExchangeCode.username,
+            CasdoorExchangeCode.remember_me,
+            CasdoorExchangeCode.next_path,
+            CasdoorExchangeCode.ip,
+            CasdoorExchangeCode.user_agent,
+        )
+    )
+    try:
+        row = db.execute(stmt).first()
+        db.commit()
+    except Exception as exc:  # noqa: BLE001
+        db.rollback()
+        raise CasdoorError(f"consume_failed: {exc}") from exc
+    if row is None:
+        # 短码不存在、绑定不匹配或已过期/已被消费
+        raise CasdoorError("invalid_code")
+    mapping = row._mapping
+    return {
+        "username": mapping["username"],
+        "remember_me": bool(mapping["remember_me"]),
+        "next_path": mapping["next_path"],
+        "ip": mapping["ip"],
+        "user_agent": mapping["user_agent"],
+    }
 
 
 def _user_payload(user: User) -> dict:
@@ -171,7 +243,7 @@ class ExchangeRequest(BaseModel):
 
 
 @router.get("/status", summary="Casdoor 统一登录状态")
-async def casdoor_status():
+def casdoor_status():
     svc = get_casdoor_service()
     cfg = svc.config
     return {
@@ -184,7 +256,7 @@ async def casdoor_status():
 
 
 @router.get("/login", summary="跳转 Casdoor 登录")
-async def casdoor_login(
+def casdoor_login(
     request: Request,
     next: str = Query("/", description="登录后跳转的站内路径"),
     remember_me: bool = Query(False, description="是否记住登录"),
@@ -208,13 +280,13 @@ async def casdoor_login(
         return _redirect_error("casdoor_unavailable")
 
     response = RedirectResponse(url=authorize_url, status_code=302)
-    _set_state_cookie(response, cookie_value, request)
-    _set_binding_cookie(response, payload["bind"], request)
+    _set_state_cookie(response, cookie_value, request, svc.config.redirect_uri)
+    _set_binding_cookie(response, payload["bind"], request, svc.config.redirect_uri)
     return response
 
 
 @router.get("/callback", summary="Casdoor 登录回调")
-async def casdoor_callback(
+def casdoor_callback(
     request: Request,
     code: str | None = Query(None),
     state: str | None = Query(None),
@@ -283,24 +355,30 @@ async def casdoor_callback(
         logger.exception("Casdoor 用户映射异常")
         return _redirect_error("casdoor_failed")
 
-    exchange_code = _issue_exchange_code(
-        username=user.username,
-        remember_me=bool(payload.get("remember_me")),
-        bind=binding,
-        next_path=next_path,
-        ip=ip,
-        ua=ua,
-    )
+    try:
+        exchange_code = _issue_exchange_code(
+            db,
+            username=user.username,
+            remember_me=bool(payload.get("remember_me")),
+            bind=binding,
+            next_path=next_path,
+            ip=ip,
+            ua=ua,
+        )
+    except Exception:  # noqa: BLE001
+        logger.exception("Casdoor 颁发一次性短码失败")
+        return _redirect_error("session_failed")
+
     redirect_url = (
         f"{_frontend_login_path()}#casdoor_code={quote(exchange_code)}&casdoor_next={quote(next_path)}"
     )
     response = RedirectResponse(url=redirect_url, status_code=302)
-    response.delete_cookie(STATE_COOKIE_NAME, path=COOKIE_PATH)
+    _delete_cookie(response, STATE_COOKIE_NAME, request, svc.config.redirect_uri)
     return response
 
 
 @router.post("/exchange", summary="一次性短码换取会话")
-async def casdoor_exchange(
+def casdoor_exchange(
     req: ExchangeRequest,
     request: Request,
     response: Response,
@@ -312,27 +390,22 @@ async def casdoor_exchange(
 
     binding = request.cookies.get(BINDING_COOKIE_NAME)
     try:
-        entry = _consume_exchange_code(req.code, binding)
-    except CasdoorError as exc:
-        reason = str(exc)
-        if reason in ("invalid_code", "expired_code"):
-            detail = "登录短码无效或已过期，请重新登录"
-        else:
-            detail = "登录会话绑定校验失败，请重新登录"
-        raise HTTPException(status_code=400, detail=detail) from exc
+        entry = _consume_exchange_code(db, req.code, binding)
+    except CasdoorError:
+        raise HTTPException(status_code=400, detail="登录短码无效或已过期，请重新登录")
 
     user = db.query(User).filter(User.username == entry["username"]).first()
     if not user:
         raise HTTPException(status_code=403, detail="账号不存在")
     if not user.is_active:
         raise HTTPException(status_code=403, detail="账号已被禁用")
-    if user.locked_until and user.locked_until > datetime.utcnow():
+    if user.locked_until and user.locked_until > _utcnow_naive():
         raise HTTPException(status_code=423, detail="账号已锁定，请稍后重试")
 
     ip = request.client.host if request.client else entry.get("ip")
-    ua = request.headers.get("user-agent") or entry.get("ua") or ""
+    ua = request.headers.get("user-agent") or entry.get("user_agent") or ""
     try:
-        user.last_login_at = datetime.utcnow()
+        user.last_login_at = _utcnow_naive()
         user.last_login_ip = ip
         user.login_count = (user.login_count or 0) + 1
         db.commit()
@@ -343,7 +416,7 @@ async def casdoor_exchange(
         db.rollback()
         raise HTTPException(status_code=500, detail="创建登录会话失败，请重试")
 
-    response.delete_cookie(BINDING_COOKIE_NAME, path=COOKIE_PATH)
+    _delete_cookie(response, BINDING_COOKIE_NAME, request, svc.config.redirect_uri)
     return {
         "success": True,
         "token": token,
@@ -353,7 +426,7 @@ async def casdoor_exchange(
 
 
 @router.post("/logout", summary="Casdoor 登出（清除本地会话）")
-async def casdoor_logout(request: Request, db: Session = Depends(get_db)):
+def casdoor_logout(request: Request, db: Session = Depends(get_db)):
     token = request.headers.get("X-Session-Token")
     cleared = False
     if token:

@@ -4,13 +4,16 @@
 
 用法：
     CASDOOR_ADMIN_USER=admin CASDOOR_ADMIN_PASSWORD=... \
-        .venv/bin/python scripts/casdoor_provision.py
+        .venv/bin/python scripts/casdoor_provision.py [--rotate-secret]
 
-凭据只从环境变量读取，不写入任何文件；生成的 .env 已在 .gitignore 中忽略。
+回调地址通过 CASDOOR_REDIRECT_URIS（逗号分隔）或 CASDOOR_REDIRECT_URI 指定，
+不在脚本中混写 localhost 与生产域名。凭据只从环境变量读取，不写入任何文件；
+生成的 .env 已在 .gitignore 中忽略。
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import secrets
@@ -29,15 +32,17 @@ APP_NAME = os.environ.get("CASDOOR_APPLICATION", "hotspot-platform")
 ORG = os.environ.get("CASDOOR_ORGANIZATION", "built-in")
 REDIRECT_URI = os.environ.get("CASDOOR_REDIRECT_URI", "http://localhost:8000/api/auth/casdoor/callback")
 
-REDIRECT_URIS = [
-    "http://localhost:8000/api/auth/casdoor/callback",
-    "http://127.0.0.1:8000/api/auth/casdoor/callback",
-    "http://localhost:5173/api/auth/casdoor/callback",
-    "http://127.0.0.1:5173/api/auth/casdoor/callback",
-    "https://hotplat.isxrtv.cn/api/auth/casdoor/callback",
-]
-if REDIRECT_URI not in REDIRECT_URIS:
-    REDIRECT_URIS.insert(0, REDIRECT_URI)
+
+def _parse_redirect_uris() -> list[str]:
+    raw = os.environ.get("CASDOOR_REDIRECT_URIS", "")
+    items = [item.strip() for item in raw.split(",") if item.strip()]
+    if REDIRECT_URI and REDIRECT_URI not in items:
+        items.insert(0, REDIRECT_URI)
+    return items
+
+
+REDIRECT_URIS = _parse_redirect_uris()
+MASKED_SECRET = "***"
 
 
 def _login(client: httpx.Client, username: str, password: str) -> None:
@@ -80,7 +85,7 @@ def _build_application(base: dict, client_id: str, client_secret: str) -> dict:
             "description": "热点发现平台统一身份认证",
             "clientId": client_id,
             "clientSecret": client_secret,
-            "redirectUris": REDIRECT_URIS,
+            "redirectUris": list(REDIRECT_URIS),
             "grantTypes": ["authorization_code", "refresh_token"],
             "enablePassword": True,
             "enableSignUp": False,
@@ -131,7 +136,26 @@ def _upsert_env(values: dict[str, str]) -> None:
         pass
 
 
-def main() -> int:
+def _update_application(client: httpx.Client, app_id: str, app: dict) -> None:
+    resp = client.post(
+        f"{ENDPOINT}/api/update-application",
+        params={"id": app_id},
+        json=app,
+    )
+    resp.raise_for_status()
+    if resp.json().get("status") != "ok":
+        raise RuntimeError(f"更新应用失败: {resp.json().get('msg')}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Provision Casdoor application for hotspot-platform")
+    parser.add_argument(
+        "--rotate-secret",
+        action="store_true",
+        help="显式轮换 clientSecret（当 Casdoor 返回掩码 *** 时必须传入才会更新密钥）",
+    )
+    args = parser.parse_args(argv)
+
     username = os.environ.get("CASDOOR_ADMIN_USER", "").strip()
     password = os.environ.get("CASDOOR_ADMIN_PASSWORD", "")
     if not username or not password:
@@ -139,6 +163,7 @@ def main() -> int:
         return 2
 
     app_id = f"{APP_OWNER}/{APP_NAME}"
+    secret_rotated = False
     with httpx.Client(timeout=30, follow_redirects=False) as client:
         _login(client, username, password)
         existing = _get_application(client, app_id)
@@ -146,40 +171,37 @@ def main() -> int:
         if existing:
             print(f"[provision] 应用已存在: {app_id}，跳过创建")
             client_id = existing.get("clientId") or ""
-            client_secret = existing.get("clientSecret") or ""
-            if not client_secret or client_secret == "***":
-                # 已存在但 secret 被掩码时，生成新 secret 并更新应用
-                client_secret = secrets.token_hex(20)
-                existing["clientSecret"] = client_secret
-                existing["redirectUris"] = sorted(set((existing.get("redirectUris") or []) + REDIRECT_URIS))
-                existing["grantTypes"] = ["authorization_code", "refresh_token"]
-                existing["enablePassword"] = True
-                existing["enableSignUp"] = False
-                resp = client.post(
-                    f"{ENDPOINT}/api/update-application",
-                    params={"id": app_id},
-                    json=existing,
-                )
-                resp.raise_for_status()
-                if resp.json().get("status") != "ok":
-                    raise RuntimeError(f"更新应用失败: {resp.json().get('msg')}")
-                print("[provision] 已更新应用回调地址与密钥")
-            else:
-                # 确保回调地址完整
-                merged = sorted(set((existing.get("redirectUris") or []) + REDIRECT_URIS))
-                if merged != sorted(existing.get("redirectUris") or []):
-                    existing["redirectUris"] = merged
-                    resp = client.post(
-                        f"{ENDPOINT}/api/update-application",
-                        params={"id": app_id},
-                        json=existing,
-                    )
-                    resp.raise_for_status()
-                    if resp.json().get("status") != "ok":
-                        raise RuntimeError(f"更新应用失败: {resp.json().get('msg')}")
-                    print("[provision] 已补充应用回调地址")
             if not client_id:
                 raise RuntimeError("现有应用缺少 clientId")
+            current_secret = existing.get("clientSecret") or ""
+            masked = (not current_secret) or current_secret == MASKED_SECRET
+            if masked and not args.rotate_secret:
+                print(
+                    "[provision] Casdoor 返回的 clientSecret 为掩码或为空，拒绝自动重置密钥。"
+                    "如确需轮换请显式传入 --rotate-secret。",
+                    file=sys.stderr,
+                )
+                return 1
+
+            changed = False
+            if args.rotate_secret:
+                existing["clientSecret"] = secrets.token_hex(20)
+                secret_rotated = True
+                changed = True
+            current_redirects = sorted(existing.get("redirectUris") or [])
+            if current_redirects != sorted(REDIRECT_URIS):
+                existing["redirectUris"] = list(REDIRECT_URIS)
+                changed = True
+            if existing.get("grantTypes") != ["authorization_code", "refresh_token"]:
+                existing["grantTypes"] = ["authorization_code", "refresh_token"]
+                changed = True
+            if changed:
+                _update_application(client, app_id, existing)
+                print("[provision] 已更新应用配置" + ("（含密钥轮换）" if secret_rotated else ""))
+            client_secret = existing.get("clientSecret") or ""
+            if not client_secret or client_secret == MASKED_SECRET:
+                print("[provision] 无法获取有效 clientSecret，请检查 Casdoor 管理员权限或使用 --rotate-secret", file=sys.stderr)
+                return 1
         else:
             base = _get_application(client, "admin/app-built-in")
             if not base:
@@ -200,8 +222,9 @@ def main() -> int:
             raise RuntimeError("创建后回读应用失败")
         if saved.get("clientId") != client_id:
             raise RuntimeError("回读 clientId 与预期不一致")
-        if REDIRECT_URI not in (saved.get("redirectUris") or []):
-            raise RuntimeError(f"回读回调地址缺少 {REDIRECT_URI}")
+        missing = [uri for uri in REDIRECT_URIS if uri not in (saved.get("redirectUris") or [])]
+        if missing:
+            raise RuntimeError(f"回读回调地址缺少: {missing}")
 
     state_secret = (
         os.environ.get("CASDOOR_STATE_SECRET")
@@ -228,7 +251,7 @@ def main() -> int:
         }
     )
     print(f"[provision] 已写入 {ENV_PATH}")
-    print(f"[provision] client_id={client_id} client_secret={client_secret[:6]}...")
+    print(f"[provision] client_id={client_id} client_secret={'rotated' if secret_rotated else 'configured'}")
     print(f"[provision] redirect_uris={json.dumps(saved.get('redirectUris') or [], ensure_ascii=False)}")
     print("PROVISION OK")
     return 0

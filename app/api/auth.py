@@ -872,7 +872,7 @@ def init_seed_users(db: Session):
 def init_auth_tables():
     """确保认证相关表已创建"""
     from app.core.database import get_engine
-    from app.models import UserFavorite
+    from app.models import UserFavorite, CasdoorExchangeCode
     _engine = get_engine()
     Base.metadata.create_all(bind=_engine, tables=[
         User.__table__,
@@ -880,5 +880,6 @@ def init_auth_tables():
         UserSession.__table__,
         AvatarHistory.__table__,
         UserFavorite.__table__,
+        CasdoorExchangeCode.__table__,
     ])
     logger.info("认证表创建/验证完成")
