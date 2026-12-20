@@ -9,6 +9,7 @@
 - 使用 glm-4-flash 作为默认分析模型，无 API key 时降级为规则分析
 """
 
+import asyncio
 import logging
 import json
 import hashlib
@@ -289,14 +290,22 @@ class ArticleAnalysisService:
                 f"mode={result.analysis_mode}, model={result.model_used}"
             )
             return result
-        except Exception as e:
-            logger.error(f"[文章分析] 保存分析结果失败: {e}", exc_info=True)
+        except Exception:
+            logger.exception("[文章分析] 保存分析结果失败")
             session.rollback()
-            return AnalysisResult(success=False, error=f"保存失败: {str(e)}")
+            return AnalysisResult(success=False, error="保存失败，请稍后重试")
         finally:
             session.close()
 
     # ---------- 内部：AI 生成 ----------
+
+    async def aget_analysis(self, url_norm: str, content_sha256: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """异步封装：线程池读取分析结果，避免阻塞事件循环。"""
+        return await asyncio.to_thread(self.get_analysis, url_norm, content_sha256)
+
+    async def aanalyze(self, *args, **kwargs) -> AnalysisResult:
+        """异步封装：线程池执行同步 LLM/DB 分析，避免阻塞事件循环。"""
+        return await asyncio.to_thread(self.analyze, *args, **kwargs)
 
     def _generate_analysis(self, title: str, content: str) -> AnalysisResult:
         """调用 AI 模型生成结构化分析。
@@ -409,7 +418,7 @@ class ArticleAnalysisService:
             if not parsed:
                 return AnalysisResult(
                     success=False,
-                    error=f"LLM 返回格式无法解析: {assistant_text[:200]}",
+                    error="LLM 返回格式无法解析",
                 )
 
             return AnalysisResult(
@@ -422,9 +431,9 @@ class ArticleAnalysisService:
                 tokens=tokens,
                 analysis_mode="llm",
             )
-        except Exception as e:
-            logger.error(f"[文章分析] LLM 调用异常: {e}", exc_info=True)
-            return AnalysisResult(success=False, error=str(e))
+        except Exception:
+            logger.exception("[文章分析] LLM 调用异常")
+            return AnalysisResult(success=False, error="AI 分析调用失败，请稍后重试")
 
     @staticmethod
     def _parse_json_output(text: str) -> Optional[Dict[str, Any]]:

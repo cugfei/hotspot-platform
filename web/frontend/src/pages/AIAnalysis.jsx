@@ -274,7 +274,7 @@ export default function AIAnalysis() {
                 src={getHtmlReportUrl(selectedPath)}
                 onLoad={() => setPreviewLoading(false)}
                 title={selectedPath}
-                sandbox="allow-same-origin allow-scripts allow-popups"
+                sandbox="allow-scripts allow-popups"
               />
             </div>
           ) : (

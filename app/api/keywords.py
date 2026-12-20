@@ -12,12 +12,21 @@ from pathlib import Path
 from typing import List, Dict, Optional
 from datetime import datetime
 
-from fastapi import APIRouter, HTTPException, Query
+import logging
+
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from trendradar.core.frequency import load_frequency_words, matches_word_groups
 
-router = APIRouter(prefix="/keywords", tags=["关键词配置"])
+from app.api.auth import require_auth
+from app.core.permission import require_superuser
+
+logger = logging.getLogger(__name__)
+
+# 登录用户均可访问本 router（如热榜页批量匹配），
+# 配置读写/校验/测试/备份等管理接口在各自路由上单独要求超管。
+router = APIRouter(prefix="/keywords", tags=["关键词配置"], dependencies=[Depends(require_auth)])
 
 # 配置文件路径（相对于项目根目录）
 DEFAULT_CONFIG_PATH = Path("trendRadar/config/frequency_words.txt")
@@ -85,7 +94,7 @@ def _create_backup(config_path: Path) -> str:
     return backup_filename
 
 
-@router.get("/config")
+@router.get("/config", dependencies=[Depends(require_superuser())])
 async def get_keyword_config():
     """
     获取关键词配置文件原始内容
@@ -108,11 +117,12 @@ async def get_keyword_config():
 
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"读取配置失败: {str(e)}")
+    except Exception:
+        logger.exception("读取关键词配置失败")
+        raise HTTPException(status_code=500, detail="读取配置失败，请稍后重试")
 
 
-@router.put("/config")
+@router.put("/config", dependencies=[Depends(require_superuser())])
 async def save_keyword_config(request: SaveConfigRequest):
     """
     保存关键词配置
@@ -141,11 +151,12 @@ async def save_keyword_config(request: SaveConfigRequest):
 
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"保存配置失败: {str(e)}")
+    except Exception:
+        logger.exception("保存关键词配置失败")
+        raise HTTPException(status_code=500, detail="保存配置失败，请稍后重试")
 
 
-@router.get("/parsed")
+@router.get("/parsed", dependencies=[Depends(require_superuser())])
 async def get_parsed_keywords():
     """
     获取解析后的关键词配置
@@ -210,11 +221,12 @@ async def get_parsed_keywords():
         raise
     except FileNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"解析配置失败: {str(e)}")
+    except Exception:
+        logger.exception("解析关键词配置失败")
+        raise HTTPException(status_code=500, detail="解析配置失败，请稍后重试")
 
 
-@router.post("/validate")
+@router.post("/validate", dependencies=[Depends(require_superuser())])
 async def validate_keyword_config(request: ValidateRequest):
     """
     验证关键词配置语法
@@ -281,11 +293,12 @@ async def validate_keyword_config(request: ValidateRequest):
         # 有错误但仍然返回
         return ValidateResponse(success=True, valid=False, errors=errors, warnings=warnings, parsed_groups=0, filter_count=0, global_filter_count=0)
 
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"验证过程出错: {str(e)}")
+    except Exception:
+        logger.exception("验证关键词配置失败")
+        raise HTTPException(status_code=500, detail="验证过程出错，请稍后重试")
 
 
-@router.post("/test-match")
+@router.post("/test-match", dependencies=[Depends(require_superuser())])
 async def test_keyword_match(title: str = Query(..., description="要测试的标题文本"), use_global_filter: bool = Query(True, description="是否使用全局过滤")):
     """
     测试标题是否匹配当前关键词配置
@@ -346,8 +359,9 @@ async def test_keyword_match(title: str = Query(..., description="要测试的�
 
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"测试匹配失败: {str(e)}")
+    except Exception:
+        logger.exception("测试关键词匹配失败")
+        raise HTTPException(status_code=500, detail="测试匹配失败，请稍后重试")
 
 
 class BatchMatchRequest(BaseModel):
@@ -435,11 +449,12 @@ async def batch_match_keywords(request: BatchMatchRequest):
 
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"批量匹配失败: {str(e)}")
+    except Exception:
+        logger.exception("批量匹配关键词失败")
+        raise HTTPException(status_code=500, detail="批量匹配失败，请稍后重试")
 
 
-@router.get("/backups")
+@router.get("/backups", dependencies=[Depends(require_superuser())])
 async def list_backups():
     """
     列出所有配置备份文件
@@ -457,5 +472,6 @@ async def list_backups():
 
         return KeywordConfigResponse(success=True, data={"backups": backup_list, "count": len(backup_list)}, message=f"找到 {len(backup_list)} 个备份文件")
 
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"列出备份失败: {str(e)}")
+    except Exception:
+        logger.exception("列出关键词备份失败")
+        raise HTTPException(status_code=500, detail="列出备份失败，请稍后重试")

@@ -14,12 +14,14 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.api.auth import require_auth
+from app.core.permission import require_superuser
 from app.models import RssArticle, RssFeed
 from hot_content_bridge.rss_sync import get_rss_daemon
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/rss", tags=["rss"])
+router = APIRouter(prefix="/rss", tags=["rss"], dependencies=[Depends(require_auth)])
 
 PRESET_PATH = Path(__file__).resolve().parent.parent / "data" / "preset_rss_feeds.json"
 
@@ -152,7 +154,7 @@ def get_article(article_id: int, db: Session = Depends(get_db)) -> dict:
 
 
 # ---------------- 创建 / 更新 / 删除 ----------------
-@router.post("/feeds")
+@router.post("/feeds", dependencies=[Depends(require_superuser())])
 def create_feed(payload: RssFeedCreate, db: Session = Depends(get_db)) -> dict:
     exists = db.query(RssFeed).filter(RssFeed.url == payload.url).first()
     if exists:
@@ -173,7 +175,7 @@ def create_feed(payload: RssFeedCreate, db: Session = Depends(get_db)) -> dict:
     return {"feed": _feed_to_dict(feed)}
 
 
-@router.post("/feeds/bulk")
+@router.post("/feeds/bulk", dependencies=[Depends(require_superuser())])
 def bulk_subscribe(payload: BulkSubscribeRequest, db: Session = Depends(get_db)) -> dict:
     """批量订阅（典型用于勾选预设后提交）。按 url 去重，已存在的跳过。"""
     created, skipped = [], []
@@ -198,7 +200,7 @@ def bulk_subscribe(payload: BulkSubscribeRequest, db: Session = Depends(get_db))
     return {"created": created, "skipped": skipped, "created_count": len(created), "skipped_count": len(skipped)}
 
 
-@router.put("/feeds/{feed_id}")
+@router.put("/feeds/{feed_id}", dependencies=[Depends(require_superuser())])
 def update_feed(feed_id: str, payload: RssFeedUpdate, db: Session = Depends(get_db)) -> dict:
     feed = db.query(RssFeed).filter(RssFeed.id == feed_id).first()
     if not feed:
@@ -216,7 +218,7 @@ def update_feed(feed_id: str, payload: RssFeedUpdate, db: Session = Depends(get_
     return {"feed": _feed_to_dict(feed)}
 
 
-@router.delete("/feeds/{feed_id}")
+@router.delete("/feeds/{feed_id}", dependencies=[Depends(require_superuser())])
 def delete_feed(feed_id: str, db: Session = Depends(get_db)) -> dict:
     feed = db.query(RssFeed).filter(RssFeed.id == feed_id).first()
     if not feed:
@@ -227,7 +229,7 @@ def delete_feed(feed_id: str, db: Session = Depends(get_db)) -> dict:
 
 
 # ---------------- 手动触发 / 状态 ----------------
-@router.post("/trigger")
+@router.post("/trigger", dependencies=[Depends(require_superuser())])
 def trigger_sync() -> dict:
     """手动触发一轮 RSS 同步（非阻塞）。"""
     daemon = get_rss_daemon()

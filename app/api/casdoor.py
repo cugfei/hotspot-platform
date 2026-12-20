@@ -33,6 +33,7 @@ from app.api.auth import (
     extract_session_token,
     get_role_name,
     log_login_attempt,
+    lookup_session_by_token,
     set_session_cookie,
 )
 from app.core.database import get_db
@@ -439,7 +440,7 @@ def casdoor_logout(request: Request, response: Response, db: Session = Depends(g
     clear_session_cookie(response, request)
     cleared = False
     if token:
-        sess = db.query(UserSession).filter(UserSession.token == token).first()
+        sess = lookup_session_by_token(db, token)
         if sess:
             db.delete(sess)
             db.commit()

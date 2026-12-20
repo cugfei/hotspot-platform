@@ -3,7 +3,10 @@
 import json
 import os
 import threading
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
+
+from app.api.auth import require_auth
+from app.core.permission import require_superuser
 
 from app.services.kb_import import (
     run_kb_import, KB_STATUS_FILE, KB_PYTHON, KB_IMPORT_SCRIPT,
@@ -11,10 +14,10 @@ from app.services.kb_import import (
     MAXKB_AUTO_IMPORT_ENABLED, DEFAULT_MAXKB_COOLDOWN_MINUTES, MAXKB_SYNC_DAYS_WINDOW,
 )
 
-router = APIRouter(prefix="/kb", tags=["kb"])
+router = APIRouter(prefix="/kb", tags=["kb"], dependencies=[Depends(require_auth)])
 
 
-@router.post("/import")
+@router.post("/import", dependencies=[Depends(require_superuser())])
 async def trigger_kb_import():
     """手动触发一次知识库增量导入（异步执行，立即返回「已触发」）。
 
@@ -25,7 +28,7 @@ async def trigger_kb_import():
     return {"success": True, "message": "已触发知识库增量导入，请稍后通过 GET /api/kb/status 确认结果"}
 
 
-@router.post("/maxkb-import")
+@router.post("/maxkb-import", dependencies=[Depends(require_superuser())])
 async def trigger_maxkb_import():
     """手动触发一次 MaxKB 知识库增量同步（异步执行，立即返回「已触发」）。
 

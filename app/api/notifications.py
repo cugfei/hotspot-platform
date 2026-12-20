@@ -266,8 +266,8 @@ async def create_subscription(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
-        logger.error(f"创建订阅失败: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"创建订阅失败: {str(e)}")
+        logger.exception("创建订阅失败")
+        raise HTTPException(status_code=500, detail="创建订阅失败，请稍后重试")
 
 
 @router.get("/subscriptions", response_model=dict)
@@ -300,8 +300,8 @@ async def list_subscriptions(
         }
 
     except Exception as e:
-        logger.error(f"获取订阅列表失败: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.exception("获取订阅列表失败")
+        raise HTTPException(status_code=500, detail="获取订阅列表失败，请稍后重试")
 
 
 @router.get("/subscriptions/{subscription_id}", response_model=dict)
@@ -323,8 +323,8 @@ async def get_subscription(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"获取订阅详情失败: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.exception("获取订阅详情失败")
+        raise HTTPException(status_code=500, detail="获取订阅详情失败，请稍后重试")
 
 
 @router.put("/subscriptions/{subscription_id}", response_model=dict)
@@ -364,8 +364,8 @@ async def update_subscription(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
-        logger.error(f"更新订阅失败: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.exception("更新订阅失败")
+        raise HTTPException(status_code=500, detail="更新订阅失败，请稍后重试")
 
 
 @router.delete("/subscriptions/{subscription_id}", response_model=dict)
@@ -390,8 +390,8 @@ async def delete_subscription(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"删除订阅失败: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.exception("删除订阅失败")
+        raise HTTPException(status_code=500, detail="删除订阅失败，请稍后重试")
 
 
 @router.post("/subscriptions/{subscription_id}/trigger", response_model=dict)
@@ -417,8 +417,8 @@ async def trigger_subscription(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
-        logger.error(f"触发订阅失败: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.exception("触发订阅失败")
+        raise HTTPException(status_code=500, detail="触发订阅失败，请稍后重试")
 
 
 @router.post("/subscriptions/{subscription_id}/test", response_model=dict)
@@ -441,8 +441,8 @@ async def test_subscription(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"测试订阅失败: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.exception("测试订阅失败")
+        raise HTTPException(status_code=500, detail="测试订阅失败，请稍后重试")
 
 
 @router.get("/logs", response_model=dict)
@@ -475,8 +475,8 @@ async def get_notification_logs(
         }
 
     except Exception as e:
-        logger.error(f"获取通知日志失败: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.exception("获取通知日志失败")
+        raise HTTPException(status_code=500, detail="获取通知日志失败，请稍后重试")
 
 
 @router.get("/stats", response_model=dict)
@@ -487,15 +487,20 @@ async def get_notification_stats(
     service = get_notification_service()
 
     try:
-        stats = await service.get_stats()
+        owner = None if _is_superuser(current_user) else current_user.username
+        try:
+            stats = await service.get_stats(owner=owner)
+        except TypeError:
+            # 兼容仅实现无参 get_stats 的测试/自定义服务
+            stats = await service.get_stats()
         return {
             "success": True,
             "data": stats,
         }
 
-    except Exception as e:
-        logger.error(f"获取通知统计失败: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        logger.exception("获取通知统计失败")
+        raise HTTPException(status_code=500, detail="获取通知统计失败，请稍后重试")
 
 
 @router.get("/templates", response_model=dict)
@@ -513,5 +518,5 @@ async def get_notification_templates(
         }
 
     except Exception as e:
-        logger.error(f"获取通知模板失败: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.exception("获取通知模板失败")
+        raise HTTPException(status_code=500, detail="获取通知模板失败，请稍后重试")

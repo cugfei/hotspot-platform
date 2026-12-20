@@ -1,13 +1,18 @@
 # coding=utf-8
 """热榜相关 API 路由。"""
 
+import logging
 from typing import List, Dict, Any, Optional
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
+
+from app.api.auth import require_auth
 
 from app.integrations import TrendRadarReader
 from hot_content_bridge.config import BridgeConfig
 
-router = APIRouter()
+logger = logging.getLogger(__name__)
+
+router = APIRouter(dependencies=[Depends(require_auth)])
 
 
 def _calculate_trend(rank_history: List[Dict[str, Any]]) -> str:
@@ -109,7 +114,7 @@ def _group_hotspots(hotspots: List[Dict[str, Any]], date_str: Optional[str] = No
 
 
 @router.get("/hotspots")
-async def get_hotspots(
+def get_hotspots(
     date: Optional[str] = Query(None, description="起始日期 (YYYY-MM-DD)，不填则获取全部"),
     end_date: Optional[str] = Query(None, description="结束日期 (YYYY-MM-DD)，与 date 配合使用做范围查询"),
     days: Optional[int] = Query(None, description="获取最近 N 天的汇总数据，不填或为 0 则返回所有天"),
@@ -132,11 +137,11 @@ async def get_hotspots(
 
         # 如果请求多天汇总数据
         if days and days > 0 and not date:
-            return await _get_multi_day_summary(reader, days)
+            return _get_multi_day_summary(reader, days)
 
         # 日期范围查询：date + end_date
         if date and end_date:
-            return await _get_date_range_hotspots(reader, date, end_date, group_by)
+            return _get_date_range_hotspots(reader, date, end_date, group_by)
 
         # 指定了单日查询（无 end_date）
         if date:
@@ -241,13 +246,14 @@ async def get_hotspots(
 
         return result
 
-    except FileNotFoundError as e:
-        raise HTTPException(status_code=404, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"内部错误: {str(e)}")
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="热榜数据不存在")
+    except Exception:
+        logger.exception("获取热榜数据失败")
+        raise HTTPException(status_code=500, detail="获取热榜数据失败，请稍后重试")
 
 
-async def _get_date_range_hotspots(reader, start_date_str: str, end_date_str: str, group_by: str):
+def _get_date_range_hotspots(reader, start_date_str: str, end_date_str: str, group_by: str):
     """获取指定日期范围内的热榜数据。"""
     from datetime import datetime
 
@@ -330,7 +336,7 @@ async def _get_date_range_hotspots(reader, start_date_str: str, end_date_str: st
     }
 
 
-async def _get_multi_day_summary(reader: TrendRadarReader, days: int) -> Dict[str, Any]:
+def _get_multi_day_summary(reader: TrendRadarReader, days: int) -> Dict[str, Any]:
     """获取最近 N 天的热榜数据汇总。
 
     Args:
@@ -378,7 +384,7 @@ async def _get_multi_day_summary(reader: TrendRadarReader, days: int) -> Dict[st
 
 
 @router.get("/hotspots/dates")
-async def get_available_dates():
+def get_available_dates():
     """获取所有可用日期列表。
 
     Returns:
@@ -396,12 +402,13 @@ async def get_available_dates():
                 "total": len(dates),
             },
         }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"内部错误: {str(e)}")
+    except Exception:
+        logger.exception("获取热榜元数据失败")
+        raise HTTPException(status_code=500, detail="服务器内部错误，请稍后重试")
 
 
 @router.get("/hotspots/platforms")
-async def get_platforms(date: Optional[str] = Query(None)):
+def get_platforms(date: Optional[str] = Query(None)):
     """获取平台列表。"""
     try:
         cfg = BridgeConfig.load()
@@ -412,7 +419,8 @@ async def get_platforms(date: Optional[str] = Query(None)):
             "success": True,
             "data": platforms,
         }
-    except FileNotFoundError as e:
-        raise HTTPException(status_code=404, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"内部错误: {str(e)}")
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="热榜数据不存在")
+    except Exception:
+        logger.exception("获取热榜数据失败")
+        raise HTTPException(status_code=500, detail="获取热榜数据失败，请稍后重试")

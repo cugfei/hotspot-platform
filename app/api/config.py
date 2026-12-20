@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import re
 import shutil
@@ -22,6 +23,8 @@ from app.core.agent_config import (
     precheck_quick_actions_kb,
 )
 from app.core.ai_config import clear_ai_config_cache
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/config", tags=["系统配置"])
 
@@ -98,8 +101,9 @@ async def get_config():
         }
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"读取配置失败: {str(e)}")
+    except Exception:
+        logger.exception("读取配置失败")
+        raise HTTPException(status_code=500, detail="读取配置失败，请稍后重试")
 
 
 @router.get("/module", dependencies=[Depends(require_superuser())])
@@ -123,8 +127,9 @@ async def get_config_module(
         return {"success": True, "data": { "module": module, "value": value }}
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"读取模块失败: {str(e)}")
+    except Exception:
+        logger.exception("读取配置模块失败")
+        raise HTTPException(status_code=500, detail="读取模块失败，请稍后重试")
 
 
 @router.get("/agent/public")
@@ -153,8 +158,9 @@ async def get_agent_public():
                 "data_status": avail["data_status"],
             },
         }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"读取智能体公开配置失败: {str(e)}")
+    except Exception:
+        logger.exception("读取智能体公开配置失败")
+        raise HTTPException(status_code=500, detail="读取智能体公开配置失败，请稍后重试")
 
 
 @router.put("/module", dependencies=[Depends(_require_superuser_403)])
@@ -205,8 +211,9 @@ async def update_config_module(
         }
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"更新模块失败: {str(e)}")
+    except Exception:
+        logger.exception("更新配置模块失败")
+        raise HTTPException(status_code=500, detail="更新模块失败，请稍后重试")
 
 
 @router.put("", dependencies=[Depends(require_superuser())])
@@ -279,8 +286,9 @@ async def save_config(
         }
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"保存配置失败: {str(e)}")
+    except Exception:
+        logger.exception("保存配置失败")
+        raise HTTPException(status_code=500, detail="保存配置失败，请稍后重试")
 
 
 @router.get("/backups", dependencies=[Depends(require_superuser())])
@@ -297,8 +305,9 @@ async def list_backups():
                 "modified": datetime.fromtimestamp(stat.st_mtime).isoformat(),
             })
         return {"success": True, "data": {"backups": backups, "count": len(backups)}}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        logger.exception("列出配置备份失败")
+        raise HTTPException(status_code=500, detail="列出备份失败，请稍后重试")
 
 
 @router.post("/restore", dependencies=[Depends(require_superuser())])
@@ -321,11 +330,12 @@ async def restore_backup(filename: str = Query(..., description="备份文件名
         return {"success": True, "message": f"已从备份 {filename} 恢复配置"}
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"恢复失败: {str(e)}")
+    except Exception:
+        logger.exception("恢复配置备份失败")
+        raise HTTPException(status_code=500, detail="恢复失败，请稍后重试")
 
 
-@router.get("/schema")
+@router.get("/schema", dependencies=[Depends(require_superuser())])
 async def get_config_schema():
     """返回 config.yaml 的结构化 schema（用于前端表单生成）"""
     schema = {

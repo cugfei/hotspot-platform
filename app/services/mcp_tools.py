@@ -956,7 +956,6 @@ async def live_fetch_handler(
     # 3) 可选：实时抓取指定 URL（需开启 LIVE_CRAWL）
     if url and os.environ.get("LIVE_CRAWL") == "1":
         try:
-            from crawl4ai import AsyncWebCrawler
             import asyncio
 
             md = await asyncio.wait_for(_crawl_url(url), timeout=30)
@@ -970,11 +969,18 @@ async def live_fetch_handler(
 
 
 async def _crawl_url(url: str) -> str:
-    """用 crawl4ai 抓取 URL 返回 markdown 正文（best-effort）。"""
+    """用 crawl4ai 抓取 URL 返回 markdown 正文（best-effort）。
+
+    抓取前先经过统一出站 SSRF 校验（仅 http/https 且解析 IP 必须为公网地址）。
+    """
+    from app.core.outbound import validate_outbound_url_async
+
+    safe_url = await validate_outbound_url_async(url)
+
     from crawl4ai import AsyncWebCrawler
 
     async with AsyncWebCrawler() as crawler:
-        res = await crawler.arun(url=url)
+        res = await crawler.arun(url=safe_url)
         markdown = getattr(res, "markdown", "")
         return str(markdown) if markdown else ""
 

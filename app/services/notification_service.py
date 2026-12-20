@@ -839,17 +839,24 @@ class NotificationService:
 
             return list(logs), total
 
-    async def get_stats(self) -> Dict[str, Any]:
-        """获取通知服务统计信息"""
+    async def get_stats(self, owner: Optional[str] = None) -> Dict[str, Any]:
+        """获取通知服务统计信息；owner 非空时仅统计该用户的订阅与日志。"""
         with get_db_session() as db:
-            total_subs = db.query(Subscription).count()
-            active_subs = db.query(Subscription).filter(Subscription.is_active == True).count()
+            sub_query = db.query(Subscription)
+            if owner is not None:
+                sub_query = sub_query.filter(Subscription.owner == owner)
+            total_subs = sub_query.count()
+            active_subs = sub_query.filter(Subscription.is_active == True).count()
 
             # 今日触发次数
             today_start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
             today_logs = db.query(NotificationLog).filter(
                 NotificationLog.created_at >= today_start
             )
+            if owner is not None:
+                today_logs = today_logs.join(
+                    Subscription, NotificationLog.subscription_id == Subscription.id
+                ).filter(Subscription.owner == owner)
             today_triggers = today_logs.count()
             today_sent = today_logs.filter(NotificationLog.status == NotificationStatus.SENT.value).count()
             today_failed = today_logs.filter(NotificationLog.status == NotificationStatus.FAILED.value).count()
@@ -860,10 +867,12 @@ class NotificationService:
             # 按类型统计
             type_stats = {}
             for sub_type in SubscriptionType:
-                count = db.query(Subscription).filter(
+                type_query = db.query(Subscription).filter(
                     Subscription.subscription_type == sub_type.value
-                ).count()
-                type_stats[sub_type.value] = count
+                )
+                if owner is not None:
+                    type_query = type_query.filter(Subscription.owner == owner)
+                type_stats[sub_type.value] = type_query.count()
 
             return {
                 "total_subscriptions": total_subs,

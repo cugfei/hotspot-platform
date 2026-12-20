@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { Card, Tabs, Form, Input, Button, Avatar, Tag, Descriptions, Table, message, Spin, Divider, Typography, Statistic, Radio, Switch, Select, Popconfirm, Row, Col, Space } from 'antd';
 import {
   UserOutlined,
@@ -33,7 +34,8 @@ const { Text, Title } = Typography;
  * Tab 5: 我的数据/活动（统计概览）
  */
 export default function ProfilePage() {
-  const { user, refreshUser, isAdmin } = useAuth();
+  const navigate = useNavigate();
+  const { user, refreshUser, isAdmin, logout } = useAuth();
   const prefs = usePreferences();
   const [activeTab, setActiveTab] = useState('basic');
   const [profile, setProfile] = useState(null);
@@ -195,8 +197,11 @@ export default function ProfilePage() {
       });
       const data = await res.json();
       if (data.code === 0) {
-        message.success(data.message);
+        // 后端已吊销全部会话（含当前会话）并清除 Cookie，前端同步清理本地登录态
+        message.success('密码修改成功，请使用新密码重新登录');
         formPwd.resetFields();
+        await logout(false);
+        navigate('/login', { replace: true });
       } else {
         message.error(data.detail || data.message || '修改失败');
       }

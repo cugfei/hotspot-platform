@@ -11,6 +11,7 @@ Qdrant 知识库。
 已有分块跳过」的幂等增量实现，重复运行安全。
 """
 import os
+import asyncio
 import json
 import subprocess
 import threading
@@ -178,10 +179,14 @@ def _background_precompute():
 
     url = os.getenv("AI_PRECOMPUTE_URL", "http://127.0.0.1:8000/api/ai-filter/precompute")
     try:
+        headers = {"Content-Type": "application/json"}
+        internal_token = os.getenv("AI_PRECOMPUTE_TOKEN")
+        if internal_token:
+            headers["X-Internal-Token"] = internal_token
         req = urllib.request.Request(
             url,
             data=_json.dumps({"scope": "today"}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers=headers,
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=200) as resp:
@@ -400,3 +405,14 @@ def maybe_trigger_maxkb_import(cooldown_minutes: int = DEFAULT_MAXKB_COOLDOWN_MI
     t.start()
     logger.info("已异步触发 MaxKB 增量同步（冷却 %d 分钟）", cooldown_minutes)
     return {"success": True, "status": "triggered", "message": "已异步触发 MaxKB 增量同步"}
+
+
+# ===================== 异步封装（供 async 路由/任务使用，避免阻塞事件循环） =====================
+async def arun_kb_import(timeout: int = 1800) -> dict:
+    """在线程池中执行 run_kb_import，避免在 async 调用方阻塞事件循环。"""
+    return await asyncio.to_thread(run_kb_import, timeout)
+
+
+async def arun_maxkb_import(timeout: int = MAXKB_IMPORT_TIMEOUT) -> dict:
+    """在线程池中执行 run_maxkb_import，避免在 async 调用方阻塞事件循环。"""
+    return await asyncio.to_thread(run_maxkb_import, timeout)

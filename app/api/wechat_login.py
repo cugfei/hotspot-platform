@@ -57,25 +57,25 @@ def _user_info(user: User) -> dict:
 
 
 @router.post("/qr/prepare")
-async def prepare_qr(body: PrepareRequest, request: Request):
+def prepare_qr(body: PrepareRequest, request: Request):
     """申请一个扫码二维码（真实模式返回微信扫码URL；mock 模式需显式开启环境变量）。"""
     try:
         data = svc.prepare_qr(body.remember_me, str(request.base_url))
         return {"success": True, "data": data}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:  # noqa: BLE001
+    except Exception:  # noqa: BLE001
         logger.exception("prepare_qr 失败")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="生成二维码失败，请稍后重试")
 
 
 @router.get("/qr/status")
-async def qr_status(ticket: str):
+def qr_status(ticket: str):
     return svc.get_qr_status(ticket)
 
 
 @router.get("/qr/mock-scan")
-async def mock_scan_get(ticket: str, response: Response):
+def mock_scan_get(ticket: str, response: Response):
     """模拟扫码（GET，便于二维码被真实扫描/直接访问；仅开发环境显式开启时可用）。"""
     result = svc.mock_scan(ticket)
     if not result.get("ok"):
@@ -92,7 +92,7 @@ async def mock_scan_get(ticket: str, response: Response):
 
 
 @router.post("/qr/mock-scan")
-async def mock_scan_post(ticket: str):
+def mock_scan_post(ticket: str):
     result = svc.mock_scan(ticket)
     if not result.get("ok"):
         if result.get("reason") in ("mock_disabled", "real_mode_disabled"):
@@ -102,7 +102,7 @@ async def mock_scan_post(ticket: str):
 
 
 @router.get("/qr/callback")
-async def wechat_callback(code: str, state: str, request: Request):
+def wechat_callback(code: str, state: str, request: Request):
     """微信开放平台回跳地址：换 openid 并标记票据已授权。
 
     返回一个极小页面，向父窗口(postMessage)通知登录完成。
@@ -114,10 +114,10 @@ async def wechat_callback(code: str, state: str, request: Request):
             "<html><body style='font-family:sans-serif'>"
             "<h3>登录失败：state 无效或已过期</h3></body></html>"
         )
-    except Exception as e:  # noqa: BLE001
+    except Exception:  # noqa: BLE001
         logger.exception("wechat callback 失败")
         return HTMLResponse(
-            f"<html><body style='font-family:sans-serif'><h3>登录失败：{e}</h3></body></html>"
+            "<html><body style='font-family:sans-serif'><h3>登录失败，请稍后重试</h3></body></html>"
         )
 
     html = (
@@ -131,7 +131,7 @@ async def wechat_callback(code: str, state: str, request: Request):
 
 
 @router.post("/qr/finalize")
-async def finalize_login(ticket: str, request: Request, response: Response, db: Session = Depends(get_db)):
+def finalize_login(ticket: str, request: Request, response: Response, db: Session = Depends(get_db)):
     """票据已授权后，将 openid 映射为平台账号并创建会话，返回 token。"""
     s = svc.QR_SESSIONS.get(ticket)
     if not s or s["status"] != "authorized" or not s.get("openid"):
@@ -172,20 +172,20 @@ class FinalizeBindRequest(BaseModel):
 
 
 @router.post("/qr/prepare-bind", dependencies=[Depends(require_permission("user:edit"))])
-async def prepare_bind(
+def prepare_bind(
     body: PrepareBindRequest, request: Request
 ):
     """后台绑定微信：为指定平台用户生成扫码票据（扫码后由 finalize-bind 确认绑定）。"""
     try:
         data = svc.prepare_bind_qr(body.username, str(request.base_url))
         return {"success": True, "data": data}
-    except Exception as e:
-        logger.exception("prepare_bind 失败：%s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        logger.exception("prepare_bind 失败")
+        raise HTTPException(status_code=500, detail="生成绑定二维码失败，请稍后重试")
 
 
 @router.post("/qr/finalize-bind")
-async def finalize_bind_ep(
+def finalize_bind_ep(
     body: FinalizeBindRequest,
     auth: dict = Depends(require_permission("user:edit")),
     db: Session = Depends(get_db),
@@ -197,9 +197,9 @@ async def finalize_bind_ep(
         raise HTTPException(status_code=400, detail=str(e))
     except LookupError:
         raise HTTPException(status_code=404, detail="用户不存在")
-    except Exception as e:
-        logger.exception("finalize_bind 失败：%s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        logger.exception("finalize_bind 失败")
+        raise HTTPException(status_code=500, detail="绑定失败，请稍后重试")
     return {
         "success": True,
         "data": _user_info(user),
@@ -208,7 +208,7 @@ async def finalize_bind_ep(
 
 
 @router.post("/admin/bind", dependencies=[Depends(require_permission("user:edit"))])
-async def admin_bind(body: BindRequest, db: Session = Depends(get_db)):
+def admin_bind(body: BindRequest, db: Session = Depends(get_db)):
     """后台绑定微信到平台账号（可授予 super_admin）。"""
     try:
         user = svc.admin_bind_wechat(
@@ -228,7 +228,7 @@ async def admin_bind(body: BindRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/admin/unbind", dependencies=[Depends(require_permission("user:edit"))])
-async def admin_unbind(body: UnbindRequest, db: Session = Depends(get_db)):
+def admin_unbind(body: UnbindRequest, db: Session = Depends(get_db)):
     """后台解绑微信。"""
     try:
         user = svc.admin_unbind_wechat(db, body.username)

@@ -36,7 +36,7 @@ class SSORedirectResponse(BaseModel):
 
 
 @router.post("/login", summary="SSO登录并获取跳转URL")
-async def sso_login(req: SSOLoginRequest):
+async def sso_login(req: SSOLoginRequest, current_user: User = Depends(require_auth)):
     """
     使用热点平台的账户信息登录 we-mp-rss，返回跳转URL
     
@@ -75,6 +75,10 @@ async def sso_login(req: SSOLoginRequest):
     }
     ```
     """
+    # 仅允许已登录用户为本人建立 SSO 会话，避免冒用他人身份
+    if req.username != current_user.username:
+        raise HTTPException(status_code=403, detail="只能操作当前登录用户本人的 SSO 会话")
+
     try:
         from app.services.sso_service import get_sso_service
         
@@ -142,18 +146,20 @@ async def sso_login(req: SSOLoginRequest):
                 wemp_status=wemp_status
             )
             
-    except Exception as e:
-        logger.error(f"SSO 登录失败: {str(e)}", exc_info=True)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("SSO 登录失败")
         raise HTTPException(
             status_code=500,
             detail={
                 "success": False,
-                "message": f"服务器错误: {str(e)}"
+                "message": "服务器内部错误，请稍后重试"
             }
         )
 
 
-@router.get("/status", summary="检查 SSO 服务状态")
+@router.get("/status", summary="检查 SSO 服务状态", dependencies=[Depends(require_auth)])
 async def sso_status():
     """
     检查 SSO 服务和 we-mp-rss 的状态
