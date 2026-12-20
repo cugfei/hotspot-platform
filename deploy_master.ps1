@@ -13,7 +13,7 @@ param(
 $SourceDir = "D:\chao-TrendRadar\Cur-test - v3"
 $ServerIP = "192.168.12.71"
 $ServerUser = "ceshi"
-$ServerPassword = "Admin@123"
+$ServerPassword = $env:DEPLOY_SSH_PASSWORD
 $TargetDir = "/home/ceshi/trendradar_project"
 
 # ============================================

@@ -464,23 +464,12 @@ const Assistant = () => {
 
     try {
       const token = localStorage.getItem('trendradar_token');
-      const userStr = localStorage.getItem('trendradar_user');
-      let username = '';
-      try {
-        if (userStr) {
-          const userInfo = JSON.parse(userStr);
-          username = userInfo.username || '';
-        }
-      } catch {
-        // ignore
-      }
 
       const response = await fetch('/api/assistant/chat', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           ...(token ? { 'X-Session-Token': token } : {}),
-          ...(username ? { 'X-Username': username } : {}),
         },
         body: JSON.stringify({
           message: text,

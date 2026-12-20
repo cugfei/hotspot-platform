@@ -8,10 +8,29 @@ from sqlalchemy.orm import Session
 from pathlib import Path
 import os
 
-from app.models import get_db, MediaItem
+from app.api.auth import require_auth
+from app.core.outbound import (
+    OutboundResponseTooLarge,
+    OutboundURLBlocked,
+    safe_get_limited,
+    validate_outbound_url_async,
+)
+from app.models import User, get_db, MediaItem
 from app.services.media_service import MediaService
 
 router = APIRouter(prefix="/media", tags=["media"])
+
+# 图片代理严格 MIME 白名单（禁止 text/html、image/svg+xml 等可执行脚本类型）
+PROXY_IMAGE_MIME_TYPES = {
+    "image/jpeg",
+    "image/jpg",
+    "image/png",
+    "image/gif",
+    "image/webp",
+    "image/bmp",
+    "image/avif",
+}
+PROXY_MAX_BYTES = 10 * 1024 * 1024  # 10MB
 
 # 初始化媒体服务（单例）
 media_service = MediaService()
@@ -241,7 +260,11 @@ async def serve_media_file(file_path: str):
 
 
 @router.post("/download")
-async def trigger_download(request: Dict[str, Any], db: Session = Depends(get_db)):
+async def trigger_download(
+    request: Dict[str, Any],
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_auth),
+):
     """
     手动触发媒体文件下载
 
@@ -272,6 +295,12 @@ async def trigger_download(request: Dict[str, Any], db: Session = Depends(get_db
                 status_code=400,
                 detail=f"无效的 media_type: {media_type}，必须是 image 或 video"
             )
+
+        # SSRF 防护：下载前校验目标 URL 及 DNS 解析结果均为公网地址
+        try:
+            await validate_outbound_url_async(url)
+        except OutboundURLBlocked as e:
+            raise HTTPException(status_code=400, detail=f"非法的下载 URL: {e}")
 
         # 可选参数
         source_platform = request.get("source_platform")
@@ -461,6 +490,7 @@ async def get_storage_stats(db: Session = Depends(get_db)):
 @router.get("/proxy")
 async def proxy_image(
     url: str = Query(..., description="要代理的图片URL"),
+    current_user: User = Depends(require_auth),
 ):
     """
     图片代理服务 - 绕过防盗链限制
@@ -477,20 +507,20 @@ async def proxy_image(
     try:
         import httpx
         from urllib.parse import urlparse
-        
+
         if not url or not url.startswith(("http://", "https://")):
             raise HTTPException(status_code=400, detail="无效的图片URL")
-        
+
         # 用目标图片自身的源站作为 Referer，避免被第三方 CDN 的防盗链拒绝。
-        # 例如 IT之家图片( img.ithome.com )会校验 referer，带非同源的 thepaper.cn 会 403，
-        # 用其自身源站(img.ithome.com)则可正常 200；澎湃亦不受影响。
         parsed = urlparse(url)
         referer = f"{parsed.scheme}://{parsed.netloc}/"
-        
-        async with httpx.AsyncClient(follow_redirects=True) as client:
-            response = await client.get(
+
+        async with httpx.AsyncClient(follow_redirects=False) as client:
+            status_code, headers, body = await safe_get_limited(
+                client,
                 url,
                 timeout=30.0,
+                max_bytes=PROXY_MAX_BYTES,
                 headers={
                     "User-Agent": (
                         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -501,25 +531,32 @@ async def proxy_image(
                     "Referer": referer,
                 },
             )
-            response.raise_for_status()
-            
-            content_type = response.headers.get("content-type", "image/jpeg")
-            content_length = response.headers.get("content-length", len(response.content))
-            
-            return Response(
-                content=response.content,
-                media_type=content_type,
-                headers={
-                    "Content-Length": str(content_length),
-                    "Cache-Control": "public, max-age=86400",
-                    "Access-Control-Allow-Origin": "*",
-                },
-            )
-            
-    except httpx.HTTPStatusError as e:
-        raise HTTPException(status_code=e.response.status_code, detail=f"图片获取失败: {e}")
+
+        if status_code < 200 or status_code >= 300:
+            raise HTTPException(status_code=502, detail=f"图片获取失败: 上游返回 {status_code}")
+
+        content_type = (headers.get("content-type") or "").split(";")[0].strip().lower()
+        if content_type not in PROXY_IMAGE_MIME_TYPES:
+            raise HTTPException(status_code=415, detail="不支持的图片类型")
+
+        return Response(
+            content=body,
+            media_type=content_type,
+            headers={
+                "Content-Length": str(len(body)),
+                "Cache-Control": "public, max-age=86400",
+                "Access-Control-Allow-Origin": "*",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "sandbox",
+            },
+        )
+
+    except OutboundResponseTooLarge as e:
+        raise HTTPException(status_code=413, detail=f"图片过大: {e}")
+    except OutboundURLBlocked as e:
+        raise HTTPException(status_code=400, detail=f"非法的图片URL: {e}")
     except httpx.RequestError as e:
-        raise HTTPException(status_code=500, detail=f"请求失败: {e}")
+        raise HTTPException(status_code=502, detail=f"请求失败: {e}")
     except HTTPException:
         raise
     except Exception as e:

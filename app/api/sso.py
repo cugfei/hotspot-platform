@@ -7,8 +7,11 @@ SSO 单点登录 API 接口
 
 import logging
 from typing import Optional
-from fastapi import APIRouter, HTTPException, Query, Body, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Body, Request
 from pydantic import BaseModel
+
+from app.api.auth import require_auth
+from app.models import User
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +48,7 @@ async def sso_login(req: SSOLoginRequest):
     ```json
     {
         "username": "admin",
-        "password": "123456",
+        "password": "<your-password>",
         "target_path": "/"
     }
     ```
@@ -183,21 +186,28 @@ async def sso_status():
     }
 
 
-@router.get("/generate-url", summary="生成 SSO 跳转链接（已登录用户）")
+@router.get("/generate-url", summary="生成 SSO 跳转链接（仅本人）")
 async def generate_sso_url(
-    username: str = Query(..., description="用户名"),
-    target: str = Query("/", description="目标路径")
+    username: Optional[str] = Query(None, description="用户名（仅允许本人，缺省为当前用户）"),
+    target: str = Query("/", description="目标路径"),
+    current_user: User = Depends(require_auth),
 ):
     """
-    为已缓存 Token 的用户生成快速跳转链接
-    
-    如果用户之前已经通过 SSO 登录过，可以直接生成跳转链接，
-    无需再次提供密码
+    为当前登录用户生成 SSO 快速跳转链接。
+
+    仅允许操作 current_user.username 本人，禁止越权读取他人 SSO Token。
     """
     from app.services.sso_service import get_sso_service
-    
+
+    if username and username != current_user.username:
+        raise HTTPException(status_code=403, detail="只能操作当前登录用户本人的 SSO 会话")
+    username = current_user.username
+
+    if not target or not target.startswith("/") or target.startswith("//"):
+        target = "/"
+
     sso = get_sso_service()
-    
+
     # 检查是否有缓存的 Token
     cached = sso._get_cached_token(username)
     if not cached:
@@ -205,10 +215,10 @@ async def generate_sso_url(
             "success": False,
             "message": "未找到缓存的登录信息，请先使用 /sso/login 接口登录"
         }
-    
+
     # 生成 URL
     url = sso.generate_sso_url(username, target)
-    
+
     return {
         "success": True,
         "url": url,
@@ -217,22 +227,27 @@ async def generate_sso_url(
     }
 
 
-@router.post("/logout", summary="SSO 登出")
+@router.post("/logout", summary="SSO 登出（仅本人）")
 async def sso_logout(
-    username: str = Body(..., embed=True, description="用户名")
+    username: Optional[str] = Body(None, embed=True, description="用户名（仅允许本人，缺省为当前用户）"),
+    current_user: User = Depends(require_auth),
 ):
     """
-    清除用户的 SSO 缓存 Token
-    
-    调用后，用户需要重新登录才能访问 we-mp-rss
+    清除当前登录用户本人的 SSO 缓存 Token。
+
+    调用后，用户需要重新登录才能访问 we-mp-rss；禁止越权清除他人会话。
     """
     from app.services.sso_service import get_sso_service
-    
+
+    if username and username != current_user.username:
+        raise HTTPException(status_code=403, detail="只能操作当前登录用户本人的 SSO 会话")
+    username = current_user.username
+
     sso = get_sso_service()
-    
+
     if username in sso._token_cache:
         del sso._token_cache[username]
-        
+
     return {
         "success": True,
         "message": f"✅ 用户 {username} 的 SSO 会话已清除"

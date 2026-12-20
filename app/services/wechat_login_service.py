@@ -2,13 +2,15 @@
 
 设计要点：
 - 复用现有独立用户体系的会话（X-Session-Token）与 RBAC（User.role）。
-- 默认 mock 模式：无需微信 AppID 即可联调，扫码动作由前端「模拟扫码」按钮触发。
+- mock 模式默认关闭：仅当显式设置环境变量 WECHAT_LOGIN_MOCK_MODE=true 时才启用
+  （用于开发联调，扫码动作由前端「模拟扫码」按钮触发）。
 - 真实模式：走微信开放平台 /connect/qrconnect + code2Session 换 openid。
 - 权限规则：微信登录默认创建/登录普通用户(user)；仅当后台通过绑定接口显式
   将某 openid 关联到账号并授予 super_admin 时，该微信扫码才是管理员。
 """
 
 import logging
+import os
 import secrets
 import time
 import uuid
@@ -47,24 +49,36 @@ def get_wechat_config() -> dict:
         return {}
 
 
+def _env_mock_enabled() -> bool:
+    """是否通过开发环境变量显式启用 mock 扫码模式（默认关闭）。"""
+    return os.environ.get("WECHAT_LOGIN_MOCK_MODE", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
+def _mock_mode_enabled(cfg: Optional[dict] = None) -> bool:
+    """mock 模式是否可用：必须显式开启 WECHAT_LOGIN_MOCK_MODE=true。"""
+    return _env_mock_enabled()
+
+
 def _is_real_mode(cfg: dict) -> bool:
     """判断是否使用真实微信开放平台扫码登录。
 
-    需要：enabled=true、配置了 appid 与 secret、且未显式开启 mock_mode。
-    只要配置不完整（缺 appid/secret）即使期望真实模式，也回退 mock 并告警，
-    避免「以为开了真实登录实际还是模拟」的误导。
+    需要：enabled=true、配置了 appid 与 secret、且 mock_mode 未开启（默认 False）。
     """
     enabled = bool(cfg.get("enabled"))
     appid = cfg.get("appid")
     secret = cfg.get("secret")
-    mock_mode = bool(cfg.get("mock_mode", True))
-    real = enabled and bool(appid) and bool(secret) and not mock_mode
+    mock_mode = bool(cfg.get("mock_mode", False))
     if enabled and not mock_mode and (not appid or not secret):
         logger.warning(
-            "微信登录已开启真实模式(real)但缺少 appid/secret，已回退到 mock 模式。"
-            "请在 wechat.appid / wechat.secret 中填写微信开放平台「网站应用」的凭证后才会生效。"
+            "微信登录已开启真实模式(real)但缺少 appid/secret，"
+            "请在 wechat.appid / wechat.secret 中填写微信开放平台「网站应用」的凭证。"
         )
-    return real
+    return bool(enabled and appid and secret and not mock_mode)
 
 
 def prepare_qr(
@@ -95,11 +109,16 @@ def prepare_qr(
         )
         mode = "wechat"
         qr_content = ""
-    else:
-        # mock 模式：二维码内容即「模拟扫码」URL（手机扫码或点击按钮触发）
+    elif _mock_mode_enabled(cfg):
+        # mock 模式：二维码内容即「模拟扫码」URL（仅在显式开启开发环境变量时可用）
         qr_content = f"{base}/api/wechat-login/qr/mock-scan?ticket={ticket}"
         mode = "mock"
         qr_url = ""
+    else:
+        raise ValueError(
+            "微信扫码登录未配置：请配置 wechat.appid/secret，"
+            "或仅在开发环境显式设置 WECHAT_LOGIN_MOCK_MODE=true"
+        )
 
     QR_SESSIONS[ticket] = {
         "status": "pending",
@@ -111,6 +130,7 @@ def prepare_qr(
         "created_at": time.time(),
         "bind_target": bind_target,
         "op": "bind" if bind_target else "login",
+        "mode": mode,
     }
     _cleanup_expired()
     return {"ticket": ticket, "mode": mode, "qr_url": qr_url, "qr_content": qr_content}
@@ -149,10 +169,16 @@ def get_qr_status(ticket: str) -> dict:
 
 
 def mock_scan(ticket: str) -> dict:
-    """开发/演示模式：模拟用户扫码完成授权。真实模式下禁用，避免绕过真实微信授权。"""
+    """开发/演示模式：模拟用户扫码完成授权。
+
+    默认关闭：仅当显式开启 WECHAT_LOGIN_MOCK_MODE=true 且未配置真实微信登录时可用，
+    避免未授权绕过真实微信授权。
+    """
     cfg = get_wechat_config()
     if _is_real_mode(cfg):
         return {"ok": False, "reason": "real_mode_disabled"}
+    if not _mock_mode_enabled(cfg):
+        return {"ok": False, "reason": "mock_disabled"}
     s = QR_SESSIONS.get(ticket)
     if not s:
         return {"ok": False, "reason": "expired"}

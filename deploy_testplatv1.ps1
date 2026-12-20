@@ -9,9 +9,9 @@
 .PARAMETER User
     SSH 用户名 (默认: ceshi)
 .PARAMETER Password
-    SSH 密码 (默认: Admin@123)
+    SSH 密码（缺省读取环境变量 DEPLOY_SSH_PASSWORD；留空则使用 SSH 密钥/agent 认证）
 .PARAMETER RootPassword
-    root 密码 (默认: 123456, 用于 sudo)
+    root 密码（缺省读取环境变量 DEPLOY_ROOT_PASSWORD）
 .PARAMETER RemoteDir
     服务器目标目录 (默认: /home/ceshi/testplatv1)
 .PARAMETER PackageName
@@ -38,8 +38,8 @@
 param(
     [string]$ServerIP      = "192.168.12.71",
     [string]$User          = "ceshi",
-    [string]$Password      = "Admin@123",
-    [string]$RootPassword  = "123456",
+    [string]$Password      = $env:DEPLOY_SSH_PASSWORD,
+    [string]$RootPassword  = $env:DEPLOY_ROOT_PASSWORD,
     [string]$RemoteDir     = "/home/ceshi/testplatv1",
     [string]$PackageName   = "testplatv1",
     [switch]$SkipPackage,
@@ -121,9 +121,14 @@ function Invoke-SshHelper {
     )
     $allArgs = @($SshHelper, $Action) + $Arguments + @(
         "--host", $ServerIP,
-        "--user", $User,
-        "--password", $Password
+        "--user", $User
     )
+    if ($Password) {
+        $allArgs += @("--password", $Password)
+    }
+    if ($env:DEPLOY_SSH_KEY) {
+        $allArgs += @("--key", $env:DEPLOY_SSH_KEY)
+    }
     $output = & $PythonExe $allArgs 2>&1
     $exitCode = $LASTEXITCODE
     $output | ForEach-Object { Write-Host "  $_" }

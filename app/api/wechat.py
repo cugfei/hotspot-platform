@@ -10,10 +10,11 @@ import os
 import httpx
 from typing import Any, Dict, List, Optional
 from datetime import datetime
-from urllib.parse import urlparse
+from urllib.parse import quote, unquote, urlparse
 from fastapi import APIRouter, HTTPException, Query, Response, Body, Request, Header, Depends, status
 from sqlalchemy.orm import Session
 from app.core.database import get_db
+from app.core.outbound import OutboundResponseTooLarge, OutboundURLBlocked, safe_get_limited
 from app.integrations import get_wemp_client, is_wemp_running, get_wemp_base_url
 from app.services.article_analysis_service import get_analysis_service
 from app.utils.wechat_html import build_wechat_detail_body
@@ -1147,12 +1148,76 @@ def _wemp_files_base() -> str:
     return base
 
 
+# 允许代理的 we-mp-rss 本地静态目录（白名单）
+# we-mp-rss 的 /files 静态根下实际存在头像（avatars）、封面上传（covers）、
+# 标签图片（tags）等目录，见 we-mp-rss/apis/user.py 的 avatar/upload 接口。
+_ALLOWED_WEMP_FILE_DIRS = (
+    "avatars",
+    "covers",
+    "images",
+    "tags",
+    "icons",
+    "uploads",
+    "thumbs",
+    "banners",
+)
+
+# 代理图片严格 MIME 白名单（禁止 text/html、image/svg+xml 等可执行脚本类型）
+_ALLOWED_PROXY_IMAGE_MIME_TYPES = {
+    "image/jpeg",
+    "image/jpg",
+    "image/png",
+    "image/gif",
+    "image/webp",
+    "image/bmp",
+    "image/avif",
+}
+
+
+def _validate_wemp_file_path(path: str) -> str:
+    """规范化并校验 we-mp-rss 静态文件相对路径，防止路径穿越。"""
+    import posixpath
+
+    raw = unquote(path or "")
+    if not raw or "\x00" in raw or "\\" in raw:
+        raise ValueError("非法的文件路径")
+    # 拒绝 URL 查询/片段分隔符与控制字符，防止注入上游请求目标
+    if "?" in raw or "#" in raw:
+        raise ValueError("非法的文件路径")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        raise ValueError("非法的文件路径")
+    if raw.startswith("/"):
+        raise ValueError("禁止绝对路径")
+
+    # 拒绝任何 .. / . 路径段（含 URL 编码解码后的形式）
+    raw_parts = raw.split("/")
+    if any(part in (".", "..") for part in raw_parts):
+        raise ValueError("禁止路径穿越")
+
+    parts = [part for part in raw_parts if part != ""]
+    if not parts:
+        raise ValueError("非法的文件路径")
+    if parts[0] not in _ALLOWED_WEMP_FILE_DIRS:
+        raise ValueError("不允许访问该目录")
+
+    normalized = "/".join(parts)
+    norm = posixpath.normpath(normalized)
+    if norm != normalized or norm.startswith("../") or norm.startswith("/"):
+        raise ValueError("非法的文件路径")
+    return normalized
+
+
 @router.get("/wechat/files/{path:path}")
 async def proxy_wemp_files(path: str, request: Request):
     """同源代理 we-mp-rss 的本地静态文件（头像 / 封面等）。"""
-    target = f"{_wemp_files_base()}/files/{path}"
     try:
-        async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
+        safe_path = _validate_wemp_file_path(path)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    target = f"{_wemp_files_base()}/files/{quote(safe_path, safe='/')}"
+    try:
+        async with httpx.AsyncClient(timeout=30, follow_redirects=False) as client:
             upstream = await client.get(
                 target,
                 headers={"host": _wemp_files_base().split("://")[-1]},
@@ -1164,6 +1229,11 @@ async def proxy_wemp_files(path: str, request: Request):
         content=body,
         status_code=upstream.status_code,
         media_type=upstream.headers.get("content-type", "application/octet-stream"),
+        headers={
+            "Content-Length": str(len(body)),
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "sandbox",
+        },
     )
 
 
@@ -1201,14 +1271,35 @@ async def proxy_wechat_image(url: str = Query(..., description="原始图片 URL
         "Accept": "image/avif,image/webp,image/*,*/*;q=0.8",
     }
     try:
-        async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
-            r = await client.get(url, headers=headers)
-        if r.status_code != 200:
-            raise HTTPException(status_code=502, detail=f"图片源返回 {r.status_code}")
-        ctype = r.headers.get("content-type") or "image/jpeg"
-        return Response(content=r.content, media_type=ctype)
+        async with httpx.AsyncClient(follow_redirects=False) as client:
+            status_code, resp_headers, body = await safe_get_limited(
+                client,
+                url,
+                headers=headers,
+                timeout=20.0,
+                max_bytes=10 * 1024 * 1024,
+            )
+        if status_code != 200:
+            raise HTTPException(status_code=502, detail=f"图片源返回 {status_code}")
+        ctype = (resp_headers.get("content-type") or "").split(";")[0].strip().lower()
+        if ctype not in _ALLOWED_PROXY_IMAGE_MIME_TYPES:
+            raise HTTPException(status_code=415, detail="不支持的图片类型")
+        return Response(
+            content=body,
+            media_type=ctype,
+            headers={
+                "Content-Length": str(len(body)),
+                "Cache-Control": "public, max-age=86400",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "sandbox",
+            },
+        )
     except HTTPException:
         raise
+    except OutboundResponseTooLarge as e:
+        raise HTTPException(status_code=413, detail=f"图片过大: {e}")
+    except OutboundURLBlocked as e:
+        raise HTTPException(status_code=400, detail=f"非法的图片 URL: {e}")
     except Exception as e:
         logger.warning(f"代理微信图片失败: {e}")
         raise HTTPException(status_code=502, detail="图片代理失败")

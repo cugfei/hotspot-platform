@@ -7,6 +7,15 @@
 
 set -e
 
+SUDO_PASSWORD="${DEPLOY_SUDO_PASSWORD:-}"
+run_sudo() {
+    if [ -n "$SUDO_PASSWORD" ]; then
+        sudo -S "$@" <<< "$SUDO_PASSWORD"
+    else
+        sudo -n "$@"
+    fi
+}
+
 # ── 配置 ──
 TARGET_DIR="/home/ceshi/testplatv1"
 PACKAGE_PATTERN="testplatv1*.tar.gz"
@@ -50,8 +59,8 @@ check_environment() {
         log_ok "Python3: $(python3 --version 2>&1)"
     else
         log_warn "Python3 未安装, 正在安装..."
-        sudo -S apt-get update -qq <<< "123456" 2>/dev/null
-        sudo -S apt-get install -y -qq python3 python3-pip python3-venv <<< "123456" 2>/dev/null || die "Python3 安装失败"
+        run_sudo apt-get update -qq 2>/dev/null
+        run_sudo apt-get install -y -qq python3 python3-pip python3-venv 2>/dev/null || die "Python3 安装失败"
         log_ok "Python3 安装完成"
     fi
 
@@ -77,8 +86,8 @@ check_environment() {
         log_ok "Node.js: $(node --version 2>&1)"
     else
         log_warn "Node.js 未安装, 正在安装..."
-        curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -S bash - <<< "123456" 2>/dev/null
-        sudo -S apt-get install -y -qq nodejs <<< "123456" 2>/dev/null || die "Node.js 安装失败"
+        curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -n bash - 2>/dev/null
+        run_sudo apt-get install -y -qq nodejs 2>/dev/null || die "Node.js 安装失败"
         log_ok "Node.js 安装完成: $(node --version 2>&1)"
     fi
 
@@ -92,7 +101,7 @@ check_environment() {
     # 网络工具 (fuser 用于端口检测)
     if ! command -v fuser &>/dev/null; then
         log_info "安装 psmisc (fuser)..."
-        sudo -S apt-get install -y -qq psmisc <<< "123456" 2>/dev/null || true
+        run_sudo apt-get install -y -qq psmisc 2>/dev/null || true
     fi
 
     log_ok "环境检测全部通过"

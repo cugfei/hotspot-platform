@@ -25,12 +25,16 @@ import json
 import logging
 import re
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
 import httpx
-from jinja2 import Template, TemplateSyntaxError
+from jinja2 import TemplateSyntaxError
+from jinja2.exceptions import SecurityError
+from jinja2.sandbox import ImmutableSandboxedEnvironment
 
 from app.core.database import get_db_session
+from app.core.outbound import OutboundURLBlocked, safe_request
 from app.models import (
     Subscription,
     NotificationLog,
@@ -40,6 +44,37 @@ from app.models import (
 from app.services.cache_service import CacheService, CacheKey, get_cache_service
 
 logger = logging.getLogger(__name__)
+
+# RSS 导出固定目录（禁止用户通过 target_url 指定任意路径）
+RSS_EXPORT_DIR = Path(__file__).resolve().parent.parent.parent / "storage" / "rss"
+_RSS_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+# 模板渲染使用不可变沙箱环境，阻断 __class__/__mro__/__subclasses__ 等 SSTI 利用
+_TEMPLATE_ENV = ImmutableSandboxedEnvironment(autoescape=False)
+
+
+def resolve_rss_export_path(filename: Optional[str]) -> Path:
+    """校验 RSS 导出文件名并解析到固定导出目录内。
+
+    仅允许纯文件名（拒绝路径分隔符、``..``、绝对路径与非法字符）。
+    """
+    if not filename or not isinstance(filename, str):
+        raise ValueError("RSS 导出文件名不能为空")
+    name = filename.strip()
+    if not name or name in (".", ".."):
+        raise ValueError("非法的 RSS 导出文件名")
+    if "/" in name or "\\" in name or ".." in name or "\x00" in name:
+        raise ValueError("RSS 导出文件名不能包含路径分隔符或 ..")
+    if Path(name).is_absolute() or Path(name).name != name:
+        raise ValueError("RSS 导出文件名必须为纯文件名")
+    if not _RSS_FILENAME_RE.fullmatch(name):
+        raise ValueError("RSS 导出文件名包含非法字符")
+
+    base = RSS_EXPORT_DIR.resolve()
+    target = (base / name).resolve()
+    if not target.is_relative_to(base):
+        raise ValueError("RSS 导出路径越界")
+    return target
 
 
 class NotificationService:
@@ -98,6 +133,7 @@ class NotificationService:
             subscription = Subscription(
                 name=name,
                 description=data.get("description"),
+                owner=data.get("owner"),
                 subscription_type=sub_type,
                 target_url=data.get("target_url"),
                 target_config=data.get("target_config"),
@@ -166,19 +202,20 @@ class NotificationService:
         is_active: Optional[bool] = None,
         subscription_type: Optional[str] = None,
         limit: int = 50,
-        offset: int = 0
+        offset: int = 0,
+        owner: Optional[str] = None,
     ) -> tuple[List[Subscription], int]:
         """
-        列出订阅
+        列出订阅（owner 不为空时仅返回该用户拥有的订阅）
 
         Returns:
             (订阅列表, 总数)
         """
         cache_key = CacheKey.subscription()
 
-        # 尝试从缓存获取
+        # 尝试从缓存获取（仅无过滤且未按用户过滤时）
         cached = await self.cache.get(cache_key)
-        if cached and not is_active and not subscription_type:
+        if cached and not is_active and not subscription_type and owner is None:
             return cached[:offset+limit], len(cached)
 
         with get_db_session() as db:
@@ -188,14 +225,16 @@ class NotificationService:
                 query = query.filter(Subscription.is_active == is_active)
             if subscription_type:
                 query = query.filter(Subscription.subscription_type == subscription_type)
+            if owner is not None:
+                query = query.filter(Subscription.owner == owner)
 
             total = query.count()
             subscriptions = query.order_by(Subscription.created_at.desc()).offset(offset).limit(limit).all()
 
             result = list(subscriptions)
 
-            # 缓存完整列表（仅无过滤条件时）
-            if not is_active and not subscription_type:
+            # 缓存完整列表（仅无过滤条件且未按用户过滤时）
+            if not is_active and not subscription_type and owner is None:
                 all_subs = db.query(Subscription).order_by(Subscription.created_at.desc()).all()
                 await self.cache.set(cache_key, list(all_subs), ttl=300)
 
@@ -377,22 +416,25 @@ class NotificationService:
     # ========== 发送器实现 ==========
 
     async def send_rss_notification(self, subscription: Subscription, items: List[Dict]) -> bool:
-        """RSS 通知：生成并保存 RSS 文件"""
+        """RSS 通知：生成并保存 RSS 文件到固定导出目录（仅允许纯文件名）。"""
         try:
             rss_content = await self.generate_rss_feed(items, subscription.target_config or {})
 
-            output_path = subscription.target_url
-            if output_path:
-                import os
-                os.makedirs(os.path.dirname(output_path), exist_ok=True)
-                with open(output_path, 'w', encoding='utf-8') as f:
-                    f.write(rss_content)
-                logger.info(f"RSS文件已生成: {output_path}")
-                return True
-            else:
-                logger.error("RSS输出路径未设置")
+            filename = subscription.target_url
+            if not filename:
+                logger.error("RSS输出文件名未设置")
                 return False
 
+            output_path = resolve_rss_export_path(filename)
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(output_path, 'w', encoding='utf-8') as f:
+                f.write(rss_content)
+            logger.info(f"RSS文件已生成: {output_path}")
+            return True
+
+        except ValueError as e:
+            logger.error(f"RSS 导出路径非法: {e}")
+            return False
         except Exception as e:
             logger.error(f"RSS生成失败: {e}", exc_info=True)
             return False
@@ -429,7 +471,15 @@ class NotificationService:
                 headers["Content-Type"] = "application/json"
 
             client = await self._get_http_client()
-            response = await client.post(url, json=data, headers=headers, timeout=30.0)
+            response = await safe_request(
+                client,
+                "POST",
+                url,
+                json=data,
+                headers=headers,
+                timeout=30.0,
+                follow_redirects=True,
+            )
 
             if response.status_code >= 200 and response.status_code < 300:
                 logger.info(f"Webhook发送成功: {url}, status={response.status_code}")
@@ -470,7 +520,9 @@ class NotificationService:
                 }
 
             client = await self._get_http_client()
-            response = await client.post(webhook_url, json=payload, timeout=15.0)
+            response = await safe_request(
+                client, "POST", webhook_url, json=payload, timeout=15.0, follow_redirects=True
+            )
 
             result = response.json()
             if result.get("errcode") == 0:
@@ -504,7 +556,9 @@ class NotificationService:
                 payload["markdown"] = {"content": content}
 
             client = await self._get_http_client()
-            response = await client.post(webhook_url, json=payload, timeout=15.0)
+            response = await safe_request(
+                client, "POST", webhook_url, json=payload, timeout=15.0, follow_redirects=True
+            )
 
             result = response.json()
             if result.get("errcode") == 0:
@@ -537,7 +591,9 @@ class NotificationService:
             }
 
             client = await self._get_http_client()
-            response = await client.post(webhook_url, json=payload, timeout=15.0)
+            response = await safe_request(
+                client, "POST", webhook_url, json=payload, timeout=15.0, follow_redirects=True
+            )
 
             if response.status_code == 200:
                 logger.info("Slack通知发送成功")
@@ -598,7 +654,7 @@ class NotificationService:
 """
 
         try:
-            template = Template(template_str)
+            template = _TEMPLATE_ENV.from_string(template_str)
             rendered = template.render(
                 date=now,
                 generated_at=now,
@@ -606,8 +662,11 @@ class NotificationService:
             )
             return rendered
 
-        except TemplateSyntaxError as e:
-            logger.error(f"模板语法错误: {e}")
+        except (TemplateSyntaxError, SecurityError) as e:
+            logger.error(f"模板语法错误或存在不安全表达式: {e}")
+            return self._fallback_format(items)
+        except Exception as e:
+            logger.error(f"模板渲染失败: {e}")
             return self._fallback_format(items)
 
     async def generate_rss_feed(self, items: List[Dict], config: Dict) -> str:
@@ -754,10 +813,11 @@ class NotificationService:
         subscription_id: Optional[int] = None,
         status: Optional[str] = None,
         limit: int = 50,
-        offset: int = 0
+        offset: int = 0,
+        owner: Optional[str] = None,
     ) -> tuple[List[NotificationLog], int]:
         """
-        查询通知日志
+        查询通知日志（owner 不为空时仅返回该用户订阅的日志）
 
         Returns:
             (日志列表, 总数)
@@ -769,6 +829,10 @@ class NotificationService:
                 query = query.filter(NotificationLog.subscription_id == subscription_id)
             if status:
                 query = query.filter(NotificationLog.status == status)
+            if owner is not None:
+                query = query.join(
+                    Subscription, Subscription.id == NotificationLog.subscription_id
+                ).filter(Subscription.owner == owner)
 
             total = query.count()
             logs = query.order_by(NotificationLog.created_at.desc()).offset(offset).limit(limit).all()
