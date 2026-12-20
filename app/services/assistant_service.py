@@ -595,6 +595,7 @@ class AssistantService:
         session_id: Optional[str] = None,
         allowed_tools: Optional[List[str]] = None,
         owner: Optional[str] = None,
+        allow_claim: bool = False,
     ) -> ChatResponse:
         """
         执行对话（非流式）
@@ -608,7 +609,9 @@ class AssistantService:
             ChatResponse 响应对象
         """
         # 获取或创建会话
-        context = await self._get_or_create_context(session_id, owner=owner)
+        context = await self._get_or_create_context(
+            session_id, owner=owner, allow_claim=allow_claim
+        )
 
         # 保存用户消息
         user_msg = await self._save_message(
@@ -664,6 +667,7 @@ class AssistantService:
         session_id: Optional[str] = None,
         allowed_tools: Optional[List[str]] = None,
         owner: Optional[str] = None,
+        allow_claim: bool = False,
     ) -> AsyncGenerator[str, None]:
         """
         流式对话
@@ -679,7 +683,9 @@ class AssistantService:
             SSE 格式的字符串
         """
         # 获取或创建会话
-        context = await self._get_or_create_context(session_id, owner=owner)
+        context = await self._get_or_create_context(
+            session_id, owner=owner, allow_claim=allow_claim
+        )
 
         # 保存用户消息
         user_msg = await self._save_message(
@@ -1043,13 +1049,27 @@ class AssistantService:
 
     # ========== 内部方法 ==========
 
-    async def ensure_session_access(self, session_id: Optional[str], owner: Optional[str]) -> None:
-        """在开始流式响应前校验会话归属；历史无 owner 的会话归当前用户认领。"""
+    async def ensure_session_access(
+        self,
+        session_id: Optional[str],
+        owner: Optional[str],
+        allow_claim: bool = False,
+    ) -> None:
+        """在开始流式响应前校验会话归属。
+
+        历史无 owner 的会话不再由任意登录用户认领，仅允许超管（allow_claim=True）
+        接管访问，避免普通用户凭历史 session_id 读取他人/无主会话内容。
+        """
         if not session_id or owner is None:
             return
         context = self._contexts.get(session_id)
-        if context is not None and context.owner is not None and context.owner != owner:
-            raise PermissionError("无权访问该会话")
+        if context is not None and owner is not None:
+            if context.owner is not None and context.owner != owner:
+                raise PermissionError("无权访问该会话")
+            if context.owner is None:
+                if not allow_claim:
+                    raise PermissionError("无权访问该会话")
+                context.owner = owner
 
         session_factory = _get_session_factory()
         db = session_factory()
@@ -1060,6 +1080,8 @@ class AssistantService:
             if existing.owner and existing.owner != owner:
                 raise PermissionError("无权访问该会话")
             if not existing.owner:
+                if not allow_claim:
+                    raise PermissionError("无权访问该会话")
                 existing.owner = owner
                 db.commit()
                 if context is not None:
@@ -1071,14 +1093,18 @@ class AssistantService:
         self,
         session_id: Optional[str],
         owner: Optional[str] = None,
+        allow_claim: bool = False,
     ) -> DialogueContext:
-        """获取或创建对话上下文（按 owner 校验归属）。"""
+        """获取或创建对话上下文（按 owner 校验归属，无主历史会话仅超管可认领）。"""
         if session_id and session_id in self._contexts:
             ctx = self._contexts[session_id]
-            if owner is not None and ctx.owner is not None and ctx.owner != owner:
-                raise PermissionError("无权访问该会话")
-            if owner is not None and ctx.owner is None:
-                ctx.owner = owner
+            if owner is not None:
+                if ctx.owner is not None and ctx.owner != owner:
+                    raise PermissionError("无权访问该会话")
+                if ctx.owner is None:
+                    if not allow_claim:
+                        raise PermissionError("无权访问该会话")
+                    ctx.owner = owner
             return ctx
 
         # 创建新会话
@@ -1096,6 +1122,8 @@ class AssistantService:
                     if existing.owner and existing.owner != owner:
                         raise PermissionError("无权访问该会话")
                     if not existing.owner:
+                        if not allow_claim:
+                            raise PermissionError("无权访问该会话")
                         existing.owner = owner
                         db.commit()
             else:

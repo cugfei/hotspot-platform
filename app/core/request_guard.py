@@ -67,8 +67,8 @@ def get_cors_allowed_origins() -> List[str]:
             continue
         # 仅接受明确的 scheme://host[:port] 来源
         normalized = _normalize_origin(origin)
-        if normalized and origin not in origins:
-            origins.append(origin)
+        if normalized and normalized not in origins:
+            origins.append(normalized)
     return origins or list(DEFAULT_CORS_ALLOWED_ORIGINS)
 
 

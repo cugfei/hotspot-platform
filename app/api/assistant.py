@@ -82,16 +82,21 @@ async def chat(request: ChatRequest, current_user: User = Depends(require_auth))
 
         service = AssistantService()
         owner = current_user.username
+        # 历史无主会话仅超管可访问/认领，普通用户不得凭历史 session_id 读取
+        allow_claim = getattr(current_user, "role", None) == "super_admin"
 
         if request.stream:
             # 流式响应前先校验会话归属，避免越权读取他人上下文
-            await service.ensure_session_access(request.session_id, owner)
+            await service.ensure_session_access(
+                request.session_id, owner, allow_claim=allow_claim
+            )
             return StreamingResponse(
                 service.stream_chat(
                     message=request.message,
                     session_id=request.session_id,
                     allowed_tools=request.tools,
                     owner=owner,
+                    allow_claim=allow_claim,
                 ),
                 media_type="text/event-stream",
                 headers={
@@ -106,6 +111,7 @@ async def chat(request: ChatRequest, current_user: User = Depends(require_auth))
                 session_id=request.session_id,
                 allowed_tools=request.tools,
                 owner=owner,
+                allow_claim=allow_claim,
             )
 
             return {

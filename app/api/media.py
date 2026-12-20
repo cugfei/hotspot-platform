@@ -10,6 +10,7 @@ import logging
 import os
 
 from app.api.auth import require_auth
+from app.core.permission import require_superuser
 from app.core.outbound import (
     OutboundResponseTooLarge,
     OutboundURLBlocked,
@@ -392,8 +393,8 @@ async def trigger_download(
 
 
 @router.delete("/items/{item_id}")
-async def delete_media_item(item_id: int, current_user: User = Depends(require_auth), db: Session = Depends(get_db)):
-    """删除媒体文件记录和对应文件"""
+async def delete_media_item(item_id: int, current_user: User = Depends(require_superuser()), db: Session = Depends(get_db)):
+    """删除媒体文件记录和对应文件（仅超管）"""
     try:
         item = db.query(MediaItem).filter(MediaItem.id == item_id).first()
 

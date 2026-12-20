@@ -362,13 +362,19 @@ def test_h5_assistant_sessions_owned_by_user(monkeypatch, tmp_path):
     assert db.query(assistant_service_mod.ChatSession).filter_by(id="s-bob").first() is not None
     db.close()
 
-    # 流式访问前校验：他人会话拒绝，历史无主会话可认领
+    # 流式访问前校验：他人会话拒绝；历史无主会话普通用户不可认领，仅超管可认领
     with pytest.raises(PermissionError):
         asyncio.run(svc.ensure_session_access("s-bob", "alice"))
-    asyncio.run(svc.ensure_session_access("s-legacy", "alice"))
+    with pytest.raises(PermissionError):
+        asyncio.run(svc.ensure_session_access("s-legacy", "alice"))
     db = factory()
     legacy = db.query(assistant_service_mod.ChatSession).filter_by(id="s-legacy").first()
-    assert legacy.owner == "alice"
+    assert legacy.owner is None
+    db.close()
+    asyncio.run(svc.ensure_session_access("s-legacy", "root", allow_claim=True))
+    db = factory()
+    legacy = db.query(assistant_service_mod.ChatSession).filter_by(id="s-legacy").first()
+    assert legacy.owner == "root"
     db.close()
 
     # 助手 API 需要登录且带归属参数
