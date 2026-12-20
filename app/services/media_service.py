@@ -19,7 +19,13 @@ from urllib.parse import urlparse, unquote
 import httpx
 from PIL import Image
 
-from app.core.outbound import OutboundURLBlocked, safe_request, validate_outbound_url
+from app.core.outbound import (
+    OutboundResponseTooLarge,
+    OutboundURLBlocked,
+    safe_get_limited,
+    safe_request,
+    validate_outbound_url_async,
+)
 
 
 class MediaServiceError(Exception):
@@ -145,20 +151,19 @@ class MediaService:
         if not self._is_valid_image_url(url):
             raise InvalidURLError(f"无效的图片URL: {url}")
         try:
-            validate_outbound_url(url)
+            await validate_outbound_url_async(url)
         except OutboundURLBlocked as e:
             raise InvalidURLError(f"图片URL不允许访问: {e}") from e
 
         client = await self._get_client()
 
         try:
-            # 2. 下载图片数据（重定向逐跳复验，防止 SSRF）
-            response = await safe_request(
+            # 2. 下载图片数据（流式限流 + 重定向逐跳复验，防止 SSRF 与内存耗尽）
+            status_code, resp_headers, data = await safe_get_limited(
                 client,
-                "GET",
                 url,
-                follow_redirects=True,
                 timeout=self.DOWNLOAD_TIMEOUT,
+                max_bytes=self.MAX_IMAGE_SIZE,
                 headers={
                     "User-Agent": (
                         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -168,10 +173,10 @@ class MediaService:
                     "Accept": "image/webp,image/apng,image/*,*/*;q=0.8",
                 },
             )
-            response.raise_for_status()
+            if status_code < 200 or status_code >= 300:
+                raise DownloadError(f"HTTP错误 {status_code}: {url}")
 
-            content_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
-            data = response.content
+            content_type = (resp_headers.get("content-type") or "").split(";")[0].strip().lower()
 
             # 3. 大小检查
             if len(data) > self.MAX_IMAGE_SIZE:
@@ -256,6 +261,10 @@ class MediaService:
                 if temp_path.exists():
                     temp_path.unlink(missing_ok=True)
 
+        except OutboundResponseTooLarge as e:
+            raise DownloadError(f"图片过大: {e}") from e
+        except OutboundURLBlocked as e:
+            raise InvalidURLError(f"图片URL不允许访问: {e}") from e
         except httpx.HTTPStatusError as e:
             raise DownloadError(f"HTTP错误 {e.response.status_code}: {url}") from e
         except httpx.RequestError as e:
@@ -302,7 +311,7 @@ class MediaService:
 
         # SSRF 防护：先校验视频 URL 本身
         try:
-            validate_outbound_url(url)
+            await validate_outbound_url_async(url)
         except OutboundURLBlocked as e:
             result["error"] = f"视频URL不允许访问: {e}"
             return result

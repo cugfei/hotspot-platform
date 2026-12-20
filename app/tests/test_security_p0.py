@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
 
 import pytest
+import yaml
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -42,6 +43,7 @@ from app.models import (
     UserSession,
     get_db as models_get_db,
 )
+from app.services import media_service as media_service_mod
 from app.services import notification_service as notif_svc_mod
 from app.services import sso_service as sso_service_mod
 from app.services import wechat_login_service as wx_svc
@@ -929,3 +931,430 @@ def test_h8_wechat_real_mode_default_and_api_rejects_mock(monkeypatch):
     ticket = resp.json()["data"]["ticket"]
     assert client.post(f"/api/wechat-login/qr/mock-scan?ticket={ticket}").status_code == 200
     wx_svc.QR_SESSIONS.clear()
+
+
+# ========== PR #2 复审回归修复 ==========
+
+
+def test_high1_merge_masked_secrets_and_config_save_preserves_secret(
+    monkeypatch, db_env, tmp_path
+):
+    from app.core.redaction import merge_masked_secrets
+
+    assert merge_masked_secrets({"api_key": "***", "max_tokens": 10}, {"api_key": "real"}) == {
+        "api_key": "real",
+        "max_tokens": 10,
+    }
+    assert merge_masked_secrets(
+        {"nested": {"secret": "***", "name": "new"}},
+        {"nested": {"secret": "keep", "name": "old"}},
+    ) == {"nested": {"secret": "keep", "name": "new"}}
+
+    _create_user_session(db_env, "admin", "super_admin")
+    admin_token = db_env.db.query(UserSession).filter_by(username="admin").first().token
+
+    secret_ai = secrets.token_urlsafe(16)
+    secret_wechat = secrets.token_urlsafe(16)
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        yaml.safe_dump(
+            {
+                "ai": {"api_key": secret_ai, "max_tokens": 2048, "model": "demo"},
+                "wechat": {"secret": secret_wechat, "appid": "wx-demo"},
+            },
+            allow_unicode=True,
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(config_api, "_get_config_path", lambda: config_path)
+
+    app = FastAPI()
+    app.include_router(config_api.router, prefix="/api")
+    _wire_db(monkeypatch, app, db_env)
+    client = TestClient(app)
+    headers = {"X-Session-Token": admin_token}
+
+    # 模块读取脱敏
+    r = client.get("/api/config/module?module=ai", headers=headers)
+    assert r.status_code == 200
+    assert r.json()["data"]["value"]["api_key"] == "***"
+    assert secret_ai not in r.text
+
+    # 脱敏读取 -> 修改非敏感字段 -> 保存：真实密钥必须保留，响应也需脱敏
+    r = client.put(
+        "/api/config/module?module=ai",
+        json={"value": {"api_key": "***", "max_tokens": 4096, "model": "demo2"}},
+        headers=headers,
+    )
+    assert r.status_code == 200
+    data = r.json()["data"]
+    assert data["old_value"]["api_key"] == "***"
+    assert data["new_value"]["api_key"] == "***"
+    assert secret_ai not in r.text
+    disk = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert disk["ai"]["api_key"] == secret_ai
+    assert disk["ai"]["max_tokens"] == 4096
+    assert disk["ai"]["model"] == "demo2"
+
+    # 完整配置保存（parsed）：脱敏占位符同样不能覆盖磁盘密钥
+    r = client.get("/api/config", headers=headers)
+    assert r.status_code == 200
+    parsed = r.json()["data"]["parsed"]
+    assert parsed["ai"]["api_key"] == "***"
+    assert parsed["wechat"]["secret"] == "***"
+    parsed["ai"]["max_tokens"] = 8192
+    parsed["wechat"]["appid"] = "wx-new"
+    r = client.put(
+        "/api/config",
+        params={"create_backup": False},
+        json={"parsed": parsed},
+        headers=headers,
+    )
+    assert r.status_code == 200
+    disk = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert disk["ai"]["api_key"] == secret_ai
+    assert disk["wechat"]["secret"] == secret_wechat
+    assert disk["ai"]["max_tokens"] == 8192
+    assert disk["wechat"]["appid"] == "wx-new"
+
+    # 完整配置保存（content 原始 YAML）：同样保留真实密钥
+    raw_config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    raw_config["ai"]["api_key"] = "***"
+    raw_config["wechat"]["secret"] = "***"
+    raw_config["ai"]["max_tokens"] = 1024
+    raw = yaml.safe_dump(raw_config, allow_unicode=True, sort_keys=False)
+    r = client.put(
+        "/api/config",
+        params={"create_backup": False},
+        json={"content": raw},
+        headers=headers,
+    )
+    assert r.status_code == 200
+    disk = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert disk["ai"]["api_key"] == secret_ai
+    assert disk["wechat"]["secret"] == secret_wechat
+    assert disk["ai"]["max_tokens"] == 1024
+
+
+def test_high2_httponly_session_cookie_for_media_proxy_and_logout(monkeypatch, db_env):
+    password = secrets.token_urlsafe(18)
+    user = User(
+        username="alice",
+        password_hash=hash_password(password),
+        role="user",
+        is_active=True,
+    )
+    db_env.db.add(user)
+    db_env.db.commit()
+
+    app = FastAPI()
+    app.include_router(auth_api.router, prefix="/api")
+    app.include_router(media_api.router, prefix="/api")
+    _wire_db(monkeypatch, app, db_env)
+    client = TestClient(app)
+
+    png_bytes = b"\x89PNG\r\n\x1a\n" + b"0" * 16
+
+    async def fake_limited(*args, **kwargs):
+        return 200, {"content-type": "image/png"}, png_bytes
+
+    monkeypatch.setattr(media_api, "safe_get_limited", fake_limited)
+
+    # 登录成功下发 HttpOnly + SameSite=Lax 的服务端会话 Cookie
+    resp = client.post(
+        "/api/auth/login",
+        json={"username": "alice", "password": password, "remember_me": False},
+    )
+    assert resp.status_code == 200
+    set_cookie = resp.headers.get("set-cookie", "")
+    assert "trendradar_session=" in set_cookie
+    assert "HttpOnly" in set_cookie
+    assert "SameSite=lax" in set_cookie.lower().replace("samesite=lax", "SameSite=lax")
+
+    # 模拟 <img src>：无 X-Session-Token Header，仅依赖浏览器自动携带的 HttpOnly Cookie
+    r = client.get("/api/media/proxy?url=https://public.example.com/a.png")
+    assert r.status_code == 200
+    assert r.content == png_bytes
+
+    # 权限模块同样支持已校验的会话 Cookie，但伪造/无效 Cookie 必须 401
+    req_cookie = _make_request(cookies={"trendradar_session": "forged-token"})
+    assert permission._extract_username_from_request(req_cookie) is None
+    forged = TestClient(app)
+    assert (
+        forged.get(
+            "/api/media/proxy?url=https://public.example.com/a.png",
+            cookies={"trendradar_session": "forged-token"},
+        ).status_code
+        == 401
+    )
+
+    # Secure 标记：HTTPS 或反代 X-Forwarded-Proto=https 时启用
+    assert auth_api._session_cookie_secure(_make_request(headers={"X-Forwarded-Proto": "https"})) is True
+    assert auth_api._session_cookie_secure(_make_request()) is False
+
+    # 退出登录：删除服务端会话并清除 Cookie
+    r = client.post("/api/auth/logout")
+    assert r.status_code == 200
+    clear_cookie = r.headers.get("set-cookie", "")
+    assert "trendradar_session=" in clear_cookie
+    assert "Max-Age=0" in clear_cookie or "max-age=0" in clear_cookie.lower()
+
+    # Cookie 清除后再次访问必须 401
+    assert client.get("/api/media/proxy?url=https://public.example.com/a.png").status_code == 401
+
+
+async def test_medium3_wechat_proxy_image_hardened(monkeypatch):
+    app = FastAPI()
+    app.include_router(wechat_api.router, prefix="/api")
+    client = TestClient(app)
+
+    # 非微信官方域名直接拒绝
+    assert (
+        client.get("/api/wechat/proxy-image?url=https://evil.example.com/a.png").status_code
+        == 400
+    )
+
+    async def fake_html(*args, **kwargs):
+        return 200, {"content-type": "text/html; charset=utf-8"}, b"<script>alert(1)</script>"
+
+    monkeypatch.setattr(wechat_api, "safe_get_limited", fake_html)
+    assert (
+        client.get("/api/wechat/proxy-image?url=https://mmbiz.qpic.cn/a.png").status_code
+        == 415
+    )
+
+    async def fake_svg(*args, **kwargs):
+        return 200, {"content-type": "image/svg+xml"}, b"<svg onload=alert(1)>"
+
+    monkeypatch.setattr(wechat_api, "safe_get_limited", fake_svg)
+    assert (
+        client.get("/api/wechat/proxy-image?url=https://mmbiz.qpic.cn/a.svg").status_code
+        == 415
+    )
+
+    png_bytes = b"\x89PNG\r\n\x1a\n" + b"0" * 16
+
+    async def fake_png(*args, **kwargs):
+        return 200, {"content-type": "image/png"}, png_bytes
+
+    monkeypatch.setattr(wechat_api, "safe_get_limited", fake_png)
+    r = client.get("/api/wechat/proxy-image?url=https://mmbiz.qpic.cn/a.png")
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("image/png")
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert "sandbox" in r.headers["content-security-policy"]
+    assert r.content == png_bytes
+
+    async def fake_too_large(*args, **kwargs):
+        raise outbound.OutboundResponseTooLarge("too large")
+
+    monkeypatch.setattr(wechat_api, "safe_get_limited", fake_too_large)
+    assert (
+        client.get("/api/wechat/proxy-image?url=https://mmbiz.qpic.cn/a.png").status_code
+        == 413
+    )
+
+
+async def test_medium4_wechat_files_rejects_url_injection_and_quotes_path(monkeypatch):
+    # 允许 we-mp-rss 实际使用的静态子目录
+    assert wechat_api._validate_wemp_file_path("avatars/a.jpg") == "avatars/a.jpg"
+    assert wechat_api._validate_wemp_file_path("covers/a.png") == "covers/a.png"
+    assert wechat_api._validate_wemp_file_path("tags/a.webp") == "tags/a.webp"
+
+    for bad in [
+        "avatars/a.jpg?x=1",
+        "avatars/a.jpg#frag",
+        "avatars/a%3fb.jpg",
+        "avatars/a%23b.jpg",
+        "avatars/a%0ab.jpg",
+        "avatars/a\x01b.jpg",
+        "avatars/a\x7fb.jpg",
+    ]:
+        with pytest.raises(ValueError):
+            wechat_api._validate_wemp_file_path(bad)
+
+    captured = {}
+
+    class FakeResponse:
+        status_code = 200
+        headers = {"content-type": "image/jpeg"}
+        content = b"img-bytes"
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, headers=None):
+            captured["url"] = url
+            return FakeResponse()
+
+    monkeypatch.setattr(wechat_api, "_wemp_files_base", lambda: "http://127.0.0.1:8001")
+    monkeypatch.setattr(wechat_api.httpx, "AsyncClient", FakeAsyncClient)
+
+    resp = await wechat_api.proxy_wemp_files("covers/a b.jpg", None)
+    assert captured["url"] == "http://127.0.0.1:8001/files/covers/a%20b.jpg"
+    assert resp.status_code == 200
+    assert resp.headers["x-content-type-options"] == "nosniff"
+
+
+async def test_medium5_safe_request_redirect_strips_credentials_and_body(monkeypatch):
+    ips = {
+        "public.example.com": [ipaddress.ip_address("93.184.216.34")],
+        "other.example.com": [ipaddress.ip_address("93.184.216.35")],
+    }
+    monkeypatch.setattr(outbound, "_resolve_host_ips", lambda host, port: ips[host])
+
+    class FakeResponse:
+        def __init__(self, status_code, headers=None):
+            self.status_code = status_code
+            self.headers = headers or {}
+
+        async def aclose(self):
+            pass
+
+    class FakeClient:
+        def __init__(self, responses):
+            self.responses = list(responses)
+            self.calls = []
+
+        async def request(self, method, url, **kwargs):
+            self.calls.append(
+                {
+                    "method": method,
+                    "url": url,
+                    "headers": kwargs.get("headers"),
+                    "json": kwargs.get("json"),
+                    "data": kwargs.get("data"),
+                    "content": kwargs.get("content"),
+                    "follow_redirects": kwargs.get("follow_redirects"),
+                }
+            )
+            return self.responses.pop(0)
+
+    # 跨源 301：POST -> GET，移除请求体及敏感请求头
+    client = FakeClient(
+        [
+            FakeResponse(301, {"location": "https://other.example.com/next"}),
+            FakeResponse(200),
+        ]
+    )
+    resp = await outbound.safe_request(
+        client,
+        "POST",
+        "https://public.example.com/start",
+        headers={
+            "Authorization": "Bearer secret-token",
+            "Cookie": "sid=1",
+            "Proxy-Authorization": "Basic abc",
+            "Content-Type": "application/json",
+            "Content-Length": "7",
+            "X-Keep": "1",
+        },
+        json={"a": 1},
+    )
+    assert resp.status_code == 200
+    first, second = client.calls
+    assert first["method"] == "POST"
+    assert first["json"] == {"a": 1}
+    second_headers = {str(k).lower(): v for k, v in (second["headers"] or {}).items()}
+    assert second["method"] == "GET"
+    assert second["url"] == "https://other.example.com/next"
+    assert "authorization" not in second_headers
+    assert "cookie" not in second_headers
+    assert "proxy-authorization" not in second_headers
+    assert "content-type" not in second_headers
+    assert "content-length" not in second_headers
+    assert second_headers.get("x-keep") == "1"
+    assert second["json"] is None and second["data"] is None and second["content"] is None
+
+    # 同源 302：保留 Authorization，但 POST 仍按规范转 GET 并去 body
+    client_same = FakeClient(
+        [
+            FakeResponse(302, {"location": "/next"}),
+            FakeResponse(200),
+        ]
+    )
+    await outbound.safe_request(
+        client_same,
+        "POST",
+        "https://public.example.com/start",
+        headers={"Authorization": "Bearer same-origin"},
+        json={"a": 1},
+    )
+    same_headers = {str(k).lower(): v for k, v in (client_same.calls[1]["headers"] or {}).items()}
+    assert client_same.calls[1]["method"] == "GET"
+    assert same_headers.get("authorization") == "Bearer same-origin"
+    assert client_same.calls[1]["json"] is None
+
+    # 跨源 307：保留 POST 与请求体，但必须剥离 Authorization
+    client_307 = FakeClient(
+        [
+            FakeResponse(307, {"location": "https://other.example.com/next"}),
+            FakeResponse(200),
+        ]
+    )
+    await outbound.safe_request(
+        client_307,
+        "POST",
+        "https://public.example.com/start",
+        headers={"Authorization": "Bearer secret-token"},
+        json={"a": 1},
+    )
+    headers_307 = {str(k).lower(): v for k, v in (client_307.calls[1]["headers"] or {}).items()}
+    assert client_307.calls[1]["method"] == "POST"
+    assert client_307.calls[1]["json"] == {"a": 1}
+    assert "authorization" not in headers_307
+
+
+async def test_medium5_media_service_uses_async_validation_and_limited_download(
+    monkeypatch, tmp_path
+):
+    svc = media_service_mod.MediaService(storage_root=str(tmp_path / "storage"))
+    try:
+        called = {}
+
+        async def fake_async_validate(url):
+            called["url"] = url
+            raise outbound.OutboundURLBlocked("blocked by async validator")
+
+        def fake_sync_validate(url):
+            raise AssertionError("异步路径不应调用同步 validate_outbound_url")
+
+        monkeypatch.setattr(media_service_mod, "validate_outbound_url_async", fake_async_validate)
+        monkeypatch.setattr(
+            media_service_mod,
+            "validate_outbound_url",
+            fake_sync_validate,
+            raising=False,
+        )
+
+        with pytest.raises(media_service_mod.InvalidURLError):
+            await svc.download_image("https://public.example.com/a.png")
+        assert called["url"] == "https://public.example.com/a.png"
+
+        called.clear()
+        result = await svc.download_video_cover("https://public.example.com/v.mp4")
+        assert result["cover_extracted"] is False
+        assert "error" in result
+        assert called["url"] == "https://public.example.com/v.mp4"
+
+        # download_image 走 safe_get_limited 流式限流：超限转换为 DownloadError
+        async def allow_validate(url):
+            return url
+
+        async def fake_limited(*args, **kwargs):
+            raise outbound.OutboundResponseTooLarge("too large")
+
+        monkeypatch.setattr(media_service_mod, "validate_outbound_url_async", allow_validate)
+        monkeypatch.setattr(media_service_mod, "safe_get_limited", fake_limited)
+        with pytest.raises(media_service_mod.DownloadError):
+            await svc.download_image("https://public.example.com/a.png")
+    finally:
+        await svc.close()

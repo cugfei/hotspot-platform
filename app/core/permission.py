@@ -24,19 +24,19 @@ def _extract_username_from_request(request: Request) -> Optional[str]:
     """
     从请求中提取用户名。
 
-    仅接受服务端 Session Token（X-Session-Token）并校验其对应的 UserSession；
-    彻底移除可伪造的 X-Username 请求头与未签名的 trendradar_user Cookie 回退。
+    仅接受服务端 Session Token（X-Session-Token 请求头，或登录时下发的
+    HttpOnly 会话 Cookie）并校验其对应的 UserSession；彻底移除可伪造的
+    X-Username 请求头与未签名的 trendradar_user Cookie 回退。
 
     Returns:
         用户名或 None
     """
-    session_token = request.headers.get("X-Session-Token")
-    if not session_token or not session_token.strip():
-        return None
-
     try:
-        from app.api.auth import get_current_user_from_token
-        user = get_current_user_from_token(session_token.strip())
+        from app.api.auth import extract_session_token, get_current_user_from_token
+        session_token = extract_session_token(request)
+        if not session_token:
+            return None
+        user = get_current_user_from_token(session_token)
         if user and getattr(user, "is_active", False):
             return user.username
     except Exception:

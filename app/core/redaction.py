@@ -70,3 +70,31 @@ def mask_sensitive_data(value: Any) -> Any:
     if isinstance(value, list):
         return [mask_sensitive_data(item) for item in value]
     return value
+
+
+def merge_masked_secrets(incoming: Any, existing: Any) -> Any:
+    """合并前端提交的配置与磁盘现有配置，避免脱敏占位符覆盖真实密钥。
+
+    当敏感字段的提交值为 ``***`` 时，保留磁盘上已有的真实值；其他字段以
+    ``incoming`` 为准。对嵌套 dict / list 递归处理。
+    """
+    if isinstance(incoming, dict):
+        existing_dict = existing if isinstance(existing, dict) else {}
+        merged = {}
+        for key, item in incoming.items():
+            if is_sensitive_key(key) and item == MASK_VALUE:
+                if key in existing_dict:
+                    merged[key] = existing_dict[key]
+                else:
+                    merged[key] = item
+            else:
+                merged[key] = merge_masked_secrets(item, existing_dict.get(key))
+        return merged
+    if isinstance(incoming, list):
+        existing_list = existing if isinstance(existing, list) else []
+        merged_list = []
+        for idx, item in enumerate(incoming):
+            old_item = existing_list[idx] if idx < len(existing_list) else None
+            merged_list.append(merge_masked_secrets(item, old_item))
+        return merged_list
+    return incoming

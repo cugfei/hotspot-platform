@@ -22,7 +22,7 @@ import time
 from datetime import datetime, timedelta
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Depends, Request, Header, UploadFile, File
+from fastapi import APIRouter, HTTPException, Depends, Request, Response, Header, UploadFile, File
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 from sqlalchemy.exc import OperationalError
@@ -54,6 +54,10 @@ LOCK_DURATION_MINUTES = 15    # 锁定时长（分钟）
 SESSION_EXPIRE_DAYS = 7       # 默认会话有效期（天）
 REMEMBER_ME_DAYS = 30         # 记住我有效期（天）
 
+# 服务端 DB 持久化会话 Cookie（HttpOnly + SameSite=Lax），用于 <img>/<video> 等
+# 无法附加自定义 Header 的同源请求（如 /api/media/proxy）自动携带会话凭证。
+SESSION_COOKIE_NAME = "trendradar_session"
+
 # 会话存储：使用 user_sessions 表（DB 持久化），取代易失的内存字典，
 # 这样多进程部署 / 服务重启后单点登录、退出其他设备依然有效。
 # （如需更高并发，可将该表替换为 Redis，但表结构已满足一致性需求）
@@ -66,6 +70,56 @@ def get_session_token(username: str, remember_me: bool) -> str:
     import time
     raw = f"{username}:{secrets.token_hex(32)}:{time.time()}"
     return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _session_cookie_secure(request: Request) -> bool:
+    """HTTPS 直连或反代 X-Forwarded-Proto=https 时启用 Secure Cookie。"""
+    try:
+        if request.url.scheme == "https":
+            return True
+        forwarded = request.headers.get("x-forwarded-proto", "")
+        return forwarded.split(",")[0].strip().lower() == "https"
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def set_session_cookie(response: Response, request: Request, token: str, remember_me: bool = False) -> None:
+    """写入服务端会话 Cookie（HttpOnly + SameSite=Lax）。"""
+    max_age = (REMEMBER_ME_DAYS if remember_me else SESSION_EXPIRE_DAYS) * 24 * 3600
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        max_age=max_age,
+        path="/",
+        httponly=True,
+        secure=_session_cookie_secure(request),
+        samesite="lax",
+    )
+
+
+def clear_session_cookie(response: Response, request: Request) -> None:
+    """清除服务端会话 Cookie。"""
+    response.delete_cookie(
+        key=SESSION_COOKIE_NAME,
+        path="/",
+        httponly=True,
+        secure=_session_cookie_secure(request),
+        samesite="lax",
+    )
+
+
+def extract_session_token(request: Request) -> Optional[str]:
+    """从 X-Session-Token 请求头或 HttpOnly 会话 Cookie 中提取会话 token。
+
+    仅接受服务端签发并持久化到 user_sessions 的 token，后续仍需 DB 校验。
+    """
+    header_token = request.headers.get("X-Session-Token")
+    if header_token and header_token.strip():
+        return header_token.strip()
+    cookie_token = request.cookies.get(SESSION_COOKIE_NAME)
+    if cookie_token and cookie_token.strip():
+        return cookie_token.strip()
+    return None
 
 
 def create_session(db: Session, user: User, remember_me: bool, request: Request) -> str:
@@ -142,17 +196,23 @@ def _load_user_by_token(db: Session, token: str) -> Optional[User]:
 
 
 def require_auth(
+    request: Request,
     token: Optional[str] = Header(None, alias="X-Session-Token"),
     db: Session = Depends(get_db),
 ) -> User:
     """依赖注入：要求已登录。
 
+    支持 X-Session-Token 请求头，或登录成功时下发的 HttpOnly 会话 Cookie
+    （浏览器 <img> 等同源子资源请求无法附加自定义 Header）。两者都必须通过
+    user_sessions 表服务端校验，绝不信任客户端自报身份。
+
     与路由共享同一个 db session（FastAPI 依赖缓存），确保路径操作中对
     current_user 的字段修改能随路由自身的 db.commit() 正确持久化。
     """
-    if not token or not token.strip():
+    resolved_token = (token.strip() if token and token.strip() else None) or extract_session_token(request)
+    if not resolved_token:
         raise HTTPException(status_code=401, detail="未登录或会话已过期")
-    user = _load_user_by_token(db, token.strip())
+    user = _load_user_by_token(db, resolved_token)
     if not user:
         raise HTTPException(status_code=401, detail="未登录或会话已过期")
     if not user.is_active:
@@ -251,7 +311,7 @@ async def register(req: RegisterRequest, db: Session = Depends(get_db)):
 # ========== 登录 ==========
 
 @router.post("/login", response_model=LoginResponse, summary="本地登录")
-async def login(req: LoginRequest, request: Request, db: Session = Depends(get_db)):
+async def login(req: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
     """
     使用本地账号密码登录
     - 单点登录：新登录会使旧会话失效
@@ -346,6 +406,9 @@ async def login(req: LoginRequest, request: Request, db: Session = Depends(get_d
         "last_login_at": user.last_login_at.isoformat() if user.last_login_at else None,
     }
 
+    # 同时下发 HttpOnly 会话 Cookie，供 <img> 等同源子资源请求携带会话
+    set_session_cookie(response, request, token, req.remember_me)
+
     logger.info(f"用户 {req.username} 登录成功")
     return LoginResponse(
         success=True,
@@ -358,9 +421,10 @@ async def login(req: LoginRequest, request: Request, db: Session = Depends(get_d
 # ========== 退出登录 ==========
 
 @router.post("/logout", response_model=LogoutResponse, summary="退出登录")
-async def logout(request: Request, db: Session = Depends(get_db)):
-    """退出当前登录，清除会话"""
-    token = request.headers.get("X-Session-Token")
+async def logout(request: Request, response: Response, db: Session = Depends(get_db)):
+    """退出当前登录，清除服务端会话与 HttpOnly 会话 Cookie"""
+    token = extract_session_token(request)
+    clear_session_cookie(response, request)
     if token:
         sess = db.query(UserSession).filter(UserSession.token == token).first()
         if sess:
@@ -729,7 +793,7 @@ async def logout_all(
     db: Session = Depends(get_db),
 ):
     """注销除当前会话外的所有设备/会话（基于 DB 会话表，多进程有效）"""
-    token = request.headers.get("X-Session-Token")
+    token = extract_session_token(request) or ""
     removed = invalidate_other_sessions(db, current_user.username, token)
     return {
         "code": 0,

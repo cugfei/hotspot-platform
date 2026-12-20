@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from starlette.responses import Response
 
-from app.api.auth import create_session, get_role_name, log_login_attempt
+from app.api.auth import create_session, get_role_name, log_login_attempt, set_session_cookie
 from app.core.database import get_db
 from app.core.permission import require_permission
 from app.models import User
@@ -131,7 +131,7 @@ async def wechat_callback(code: str, state: str, request: Request):
 
 
 @router.post("/qr/finalize")
-async def finalize_login(ticket: str, request: Request, db: Session = Depends(get_db)):
+async def finalize_login(ticket: str, request: Request, response: Response, db: Session = Depends(get_db)):
     """票据已授权后，将 openid 映射为平台账号并创建会话，返回 token。"""
     s = svc.QR_SESSIONS.get(ticket)
     if not s or s["status"] != "authorized" or not s.get("openid"):
@@ -147,6 +147,7 @@ async def finalize_login(ticket: str, request: Request, db: Session = Depends(ge
         raise HTTPException(status_code=403, detail="该账号已被禁用")
 
     token = create_session(db, user, s.get("remember_me", False), request)
+    set_session_cookie(response, request, token, bool(s.get("remember_me", False)))
     # 微信来源登录日志
     try:
         log_login_attempt(db, user.username, ip, True, "微信扫码登录")

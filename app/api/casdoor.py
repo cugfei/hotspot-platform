@@ -27,7 +27,14 @@ from pydantic import BaseModel
 from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
-from app.api.auth import create_session, get_role_name, log_login_attempt
+from app.api.auth import (
+    clear_session_cookie,
+    create_session,
+    extract_session_token,
+    get_role_name,
+    log_login_attempt,
+    set_session_cookie,
+)
 from app.core.database import get_db
 from app.models import CasdoorExchangeCode, User, UserSession
 from app.services.casdoor_service import (
@@ -417,6 +424,7 @@ def casdoor_exchange(
         raise HTTPException(status_code=500, detail="创建登录会话失败，请重试")
 
     _delete_cookie(response, BINDING_COOKIE_NAME, request, svc.config.redirect_uri)
+    set_session_cookie(response, request, token, bool(entry.get("remember_me")))
     return {
         "success": True,
         "token": token,
@@ -426,8 +434,9 @@ def casdoor_exchange(
 
 
 @router.post("/logout", summary="Casdoor 登出（清除本地会话）")
-def casdoor_logout(request: Request, db: Session = Depends(get_db)):
-    token = request.headers.get("X-Session-Token")
+def casdoor_logout(request: Request, response: Response, db: Session = Depends(get_db)):
+    token = extract_session_token(request)
+    clear_session_cookie(response, request)
     cleared = False
     if token:
         sess = db.query(UserSession).filter(UserSession.token == token).first()

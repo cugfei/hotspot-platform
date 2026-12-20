@@ -118,6 +118,38 @@ def _request_kwargs(timeout: Optional[float], extra: dict) -> dict:
     return kwargs
 
 
+_SENSITIVE_REDIRECT_HEADERS = ("authorization", "cookie", "proxy-authorization")
+_BODY_KWARGS = ("json", "content", "data", "files")
+_BODY_HEADERS = ("content-length", "content-type")
+
+
+def _url_origin(url: str) -> Tuple[str, str, int]:
+    parsed = urlparse(url)
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    try:
+        port = parsed.port or (443 if scheme == "https" else 80)
+    except ValueError:
+        port = 0
+    return scheme, host, port
+
+
+def _strip_headers(headers: Optional[dict], names: Iterable[str]) -> Optional[dict]:
+    if headers is None:
+        return None
+    blocked = {name.lower() for name in names}
+    return {
+        key: value
+        for key, value in headers.items()
+        if str(key).lower() not in blocked
+    }
+
+
+def _drop_body(request_kwargs: dict) -> None:
+    for key in _BODY_KWARGS:
+        request_kwargs.pop(key, None)
+
+
 async def safe_request(
     client: httpx.AsyncClient,
     method: str,
@@ -129,16 +161,25 @@ async def safe_request(
     max_redirects: int = 5,
     **kwargs,
 ) -> httpx.Response:
-    """发送出站请求：每一跳（含重定向）都重新校验 URL 与解析 IP。"""
+    """发送出站请求：每一跳（含重定向）都重新校验 URL 与解析 IP。
+
+    重定向安全细节：
+    - 跨源（scheme/host/port 任一变化）跳转时移除 Authorization / Cookie /
+      Proxy-Authorization，避免凭证泄漏给第三方主机；
+    - 301/302 的 POST 以及 303 按 HTTP 语义转为 GET，并移除请求体与
+      Content-Length / Content-Type 头。
+    """
     current_url = url
+    current_origin = _url_origin(url)
     method_upper = method.upper()
+    current_headers = dict(headers) if headers is not None else None
     request_kwargs = dict(kwargs)
     for _hop in range(max_redirects + 1):
         await validate_outbound_url_async(current_url)
         response = await client.request(
             method_upper,
             current_url,
-            headers=headers,
+            headers=current_headers,
             follow_redirects=False,
             **_request_kwargs(timeout, request_kwargs),
         )
@@ -150,12 +191,17 @@ async def safe_request(
                 await response.aclose()
             except Exception:  # noqa: BLE001
                 pass
-            current_url = urljoin(current_url, location)
-            if response.status_code == 303:
+            next_url = urljoin(current_url, location)
+            next_origin = _url_origin(next_url)
+            if next_origin != current_origin:
+                current_headers = _strip_headers(current_headers, _SENSITIVE_REDIRECT_HEADERS)
+            status_code = response.status_code
+            if status_code == 303 or (status_code in (301, 302) and method_upper == "POST"):
                 method_upper = "GET"
-                request_kwargs.pop("json", None)
-                request_kwargs.pop("content", None)
-                request_kwargs.pop("data", None)
+                _drop_body(request_kwargs)
+                current_headers = _strip_headers(current_headers, _BODY_HEADERS)
+            current_url = next_url
+            current_origin = next_origin
             continue
         return response
     raise OutboundURLBlocked("重定向次数过多")

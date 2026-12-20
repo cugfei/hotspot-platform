@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import shutil
@@ -9,7 +10,7 @@ import yaml
 from fastapi import APIRouter, HTTPException, Query, Request, Depends
 
 from app.core.permission import require_superuser
-from app.core.redaction import mask_sensitive_data
+from app.core.redaction import mask_sensitive_data, merge_masked_secrets
 from app.core.agent_config import (
     clear_agent_config_cache,
     get_agent_name,
@@ -175,7 +176,9 @@ async def update_config_module(
         actual_value = value.get("value") if "value" in value else value
 
         old_value = config.get(module)
-        config[module] = actual_value
+        # 前端读取时密钥已被脱敏为 ***，保存时保留磁盘上的真实密钥，避免覆盖丢失
+        merged_value = merge_masked_secrets(actual_value, old_value)
+        config[module] = merged_value
 
         # 写盘前自动备份（仿 save_config 的做法，仅超级管理员可触发）
         backup_dir = _get_backup_dir()
@@ -194,7 +197,11 @@ async def update_config_module(
         return {
             "success": True,
             "message": f"模块 [{module}] 已更新",
-            "data": { "module": module, "old_value": old_value, "new_value": actual_value },
+            "data": {
+                "module": module,
+                "old_value": mask_sensitive_data(old_value),
+                "new_value": mask_sensitive_data(merged_value),
+            },
         }
     except HTTPException:
         raise
@@ -204,14 +211,14 @@ async def update_config_module(
 
 @router.put("", dependencies=[Depends(require_superuser())])
 async def save_config(
+    request: Request,
     content: Optional[str] = None,
-    parsed: Optional[Dict[str, Any]] = None,
     create_backup: bool = True,
 ):
     """
     保存完整 config.yaml
-    - content: 原始 YAML 文本（优先使用）
-    - parsed: 解析后的字典（将重新序列化为 YAML）
+    - content: 原始 YAML 文本（优先使用，支持 query 或 JSON body {"content": ...}）
+    - parsed: 解析后的字典（支持 JSON body {"parsed": {...}} 或直接传字典）
     - create_backup: 是否创建备份
     """
     try:
@@ -220,25 +227,47 @@ async def save_config(
         if not config_path.exists():
             raise HTTPException(status_code=404, detail="config.yaml 不存在")
 
+        parsed: Optional[Dict[str, Any]] = None
+        raw_body = await request.body()
+        if raw_body:
+            try:
+                body = json.loads(raw_body)
+            except (ValueError, UnicodeDecodeError):
+                body = None
+            if isinstance(body, dict):
+                if content is None and isinstance(body.get("content"), str):
+                    content = body["content"]
+                if isinstance(body.get("parsed"), dict):
+                    parsed = body["parsed"]
+                elif "content" not in body and "parsed" not in body:
+                    parsed = body
+
         if create_backup:
             backup_dir = _get_backup_dir()
             ts = datetime.now().strftime("%Y%m%d_%H%M%S")
             backup_path = backup_dir / f"config_{ts}.yaml.bak"
             shutil.copy2(config_path, backup_path)
 
-        if content is not None:
-            with open(config_path, 'w', encoding='utf-8') as f:
-                f.write(content)
-        elif parsed is not None:
-            with open(config_path, 'w', encoding='utf-8') as f:
-                yaml.dump(
-                    parsed, f,
-                    allow_unicode=True,
-                    default_flow_style=False,
-                    sort_keys=False,
-                )
-        else:
+        if content is None and parsed is None:
             raise HTTPException(status_code=400, detail="需要提供 content 或 parsed 参数")
+
+        # 读取磁盘现有配置，保存时把脱敏占位符 *** 还原为真实密钥
+        with open(config_path, 'r', encoding='utf-8') as f:
+            existing_config = yaml.safe_load(f) or {}
+
+        if content is not None:
+            incoming_config = yaml.safe_load(content) or {}
+        else:
+            incoming_config = parsed
+
+        merged_config = merge_masked_secrets(incoming_config, existing_config)
+        with open(config_path, 'w', encoding='utf-8') as f:
+            yaml.dump(
+                merged_config, f,
+                allow_unicode=True,
+                default_flow_style=False,
+                sort_keys=False,
+            )
 
         return {
             "success": True,
