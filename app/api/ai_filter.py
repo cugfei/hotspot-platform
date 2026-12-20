@@ -11,6 +11,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import hmac
 import os
 import re
 import shutil
@@ -568,9 +569,9 @@ async def get_interests(
         }
     except HTTPException:
         raise
-    except Exception as e:  # noqa: BLE001
-        logger.error("读取兴趣描述失败: %s", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"读取兴趣描述失败: {e}")
+    except Exception:  # noqa: BLE001
+        logger.exception("读取兴趣描述失败")
+        raise HTTPException(status_code=500, detail="读取兴趣描述失败，请稍后重试")
 
 
 @router.put("/interests")
@@ -597,9 +598,9 @@ async def save_interests(
         }
     except HTTPException:
         raise
-    except Exception as e:  # noqa: BLE001
-        logger.error("保存兴趣描述失败: %s", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"保存兴趣描述失败: {e}")
+    except Exception:  # noqa: BLE001
+        logger.exception("保存兴趣描述失败")
+        raise HTTPException(status_code=500, detail="保存兴趣描述失败，请稍后重试")
 
 
 # ============ 标签概览 / 重新提取 ============
@@ -666,9 +667,11 @@ async def get_tags(
                 "cached": False,
             },
         }
-    except Exception as e:  # noqa: BLE001
-        logger.error("获取标签失败: %s", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"获取标签失败: {e}")
+    except HTTPException:
+        raise
+    except Exception:  # noqa: BLE001
+        logger.exception("获取标签失败")
+        raise HTTPException(status_code=500, detail="获取标签失败，请稍后重试")
 
 
 @router.post("/extract-tags")
@@ -704,9 +707,9 @@ async def extract_tags(
         }
     except HTTPException:
         raise
-    except Exception as e:  # noqa: BLE001
-        logger.error("提取标签失败: %s", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"提取标签失败: {e}")
+    except Exception:  # noqa: BLE001
+        logger.exception("提取标签失败")
+        raise HTTPException(status_code=500, detail="提取标签失败，请稍后重试")
 
 
 # ============ 分类（热榜首页调用） ============
@@ -760,9 +763,9 @@ async def classify(req: ClassifyRequest, current_user: Dict = Depends(get_curren
         )
     except HTTPException:
         raise
-    except Exception as e:  # noqa: BLE001
-        logger.error("AI 分类失败: %s", exc_info=True)
-        return ClassifyResponse(success=False, message=f"AI 分类失败: {e}")
+    except Exception:  # noqa: BLE001
+        logger.exception("AI 分类失败")
+        return ClassifyResponse(success=False, message="AI 分类失败，请稍后重试")
 
 
 @router.post("/warmup", response_model=ClassifyResponse)
@@ -828,7 +831,7 @@ async def domain_filter(req: DomainFilterRequest, current_user: Dict = Depends(g
         n_tags = len(tags)
 
         urls = [it.get("url") for it in items]
-        stored = _fetch_stored_domain_tags(urls)
+        stored = await asyncio.to_thread(_fetch_stored_domain_tags, urls)
 
         results = []
         summaries: Dict[str, str] = {}
@@ -887,18 +890,24 @@ async def domain_filter(req: DomainFilterRequest, current_user: Dict = Depends(g
         )
     except HTTPException:
         raise
-    except Exception as e:  # noqa: BLE001
-        logger.error("即时 AI 筛选失败: %s", exc_info=True)
-        return ClassifyResponse(success=False, message=f"即时 AI 筛选失败: {e}")
+    except Exception:  # noqa: BLE001
+        logger.exception("即时 AI 筛选失败")
+        return ClassifyResponse(success=False, message="即时 AI 筛选失败，请稍后重试")
 
 
 # ============ 内部预计算端点（KB 入库打标签 + 预热分类缓存） ============
 def _is_internal_call(request: Request) -> bool:
     """内部端点鉴权：配置了 AI_PRECOMPUTE_TOKEN 时校验 X-Internal-Token 头；
-    否则仅允许本机(localhost)调用。KB 导入进程运行在本机，默认放行。"""
+    未配置时仅允许无反代转发头的本机(localhost)直连调用，防止反向代理场景下
+    外部请求的 client.host 被识别为 127.0.0.1 而绕过鉴权。"""
     token = os.getenv("AI_PRECOMPUTE_TOKEN")
     if token:
-        return request.headers.get("X-Internal-Token") == token
+        provided = request.headers.get("X-Internal-Token") or ""
+        return hmac.compare_digest(provided, token)
+    # 经过反向代理的请求一律视为外部请求
+    for header in ("x-forwarded-for", "x-real-ip", "forwarded", "cf-connecting-ip"):
+        if request.headers.get(header):
+            return False
     host = (request.client.host if request.client else "") or ""
     return host in ("127.0.0.1", "::1", "localhost")
 
@@ -1145,6 +1154,13 @@ async def summarize(req: SummarizeRequest, request: Request):
     if not items:
         return {"success": True, "data": {"mapping": {}}}
     af = _make_filter()
+
+    def _summarize_one(title: str, text: str) -> str:
+        return af.client.chat([
+            {"role": "system", "content": _SUMMARY_SYSTEM},
+            {"role": "user", "content": _SUMMARY_USER.replace("{title}", title).replace("{text}", text)},
+        ]) or ""
+
     mapping: Dict[str, str] = {}
     for it in items:
         key = it.get("key") or ""
@@ -1153,15 +1169,12 @@ async def summarize(req: SummarizeRequest, request: Request):
         if not text:
             continue
         try:
-            resp = af.client.chat([
-                {"role": "system", "content": _SUMMARY_SYSTEM},
-                {"role": "user", "content": _SUMMARY_USER.replace("{title}", title).replace("{text}", text)},
-            ])
+            resp = await asyncio.to_thread(_summarize_one, title, text)
             s = (resp or "").strip()
             if s:
                 mapping[key] = s
-        except Exception as e:  # noqa: BLE001
-            logger.warning("摘要生成失败 key=%s: %s", key, e)
+        except Exception:  # noqa: BLE001
+            logger.warning("摘要生成失败 key=%s", key, exc_info=True)
     return {"success": True, "data": {"mapping": mapping}}
 
 
@@ -1207,9 +1220,9 @@ async def precompute(req: PrecomputeRequest, request: Request):
                 for h in hotspots
                 if h.get("title")
             ]
-        except Exception as e:  # noqa: BLE001
-            logger.warning("加载今日热榜失败: %s", e)
-            return {"success": False, "message": f"加载今日热榜失败: {e}"}
+        except Exception:  # noqa: BLE001
+            logger.exception("加载今日热榜失败")
+            return {"success": False, "message": "加载今日热榜失败，请稍后重试"}
         if not title_objs:
             return {"success": True, "message": "今日无热榜", "data": {"computed": 0}}
         # 幂等：若今日分类已缓存（标题集合未变）则跳过，避免每次 KB 导入都重算大模型
@@ -1241,9 +1254,9 @@ async def precompute(req: PrecomputeRequest, request: Request):
             }
         except asyncio.TimeoutError:
             return {"success": False, "message": "预计算超时"}
-        except Exception as e:  # noqa: BLE001
-            logger.warning("今日热榜预计算失败: %s", e)
-            return {"success": False, "message": f"预计算失败: {e}"}
+        except Exception:  # noqa: BLE001
+            logger.exception("今日热榜预计算失败")
+            return {"success": False, "message": "预计算失败，请稍后重试"}
 
     # 模式二：指定 items 打标签（KB 入库环节调用）——独立的话题归类，每条热点必有话题
     items = req.items or []
@@ -1269,9 +1282,9 @@ async def precompute(req: PrecomputeRequest, request: Request):
         }
     except asyncio.TimeoutError:
         return {"success": False, "message": "预计算超时"}
-    except Exception as e:  # noqa: BLE001
-        logger.warning("热点预计算失败: %s", e)
-        return {"success": False, "message": f"预计算失败: {e}"}
+    except Exception:  # noqa: BLE001
+        logger.exception("热点预计算失败")
+        return {"success": False, "message": "预计算失败，请稍后重试"}
 
 
 async def _warmup_run(

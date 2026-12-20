@@ -38,7 +38,7 @@ from dataclasses import dataclass, field, asdict
 
 from sqlalchemy import (
     Column, Integer, String, Text, DateTime, JSON, ForeignKey,
-    create_engine, Index
+    create_engine, Index, inspect, text
 )
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
@@ -69,9 +69,11 @@ class ChatSession(Base):
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
     message_count = Column(Integer, default=0, comment="消息数量")
+    owner = Column(String(50), nullable=True, comment="归属用户名")
 
     __table_args__ = (
         Index("idx_chat_sessions_updated", "updated_at"),
+        Index("idx_chat_sessions_owner", "owner"),
     )
 
 
@@ -126,7 +128,22 @@ def _get_engine():
             echo=False,
         )
         Base.metadata.create_all(_engine)
+        _migrate_chat_sessions_owner(_engine)
     return _engine
+
+
+def _migrate_chat_sessions_owner(engine) -> None:
+    """为存量 assistant.db 的 chat_sessions 表补充 owner 列与索引。"""
+    try:
+        columns = {c.get("name") for c in inspect(engine).get_columns("chat_sessions")}
+        if "owner" not in columns:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE chat_sessions ADD COLUMN owner VARCHAR(50)"))
+                conn.execute(
+                    text("CREATE INDEX IF NOT EXISTS idx_chat_sessions_owner ON chat_sessions (owner)")
+                )
+    except Exception:  # noqa: BLE001
+        logger.exception("chat_sessions owner 列迁移失败")
 
 
 def _get_session_factory():
@@ -146,6 +163,7 @@ class DialogueContext:
     session_id: str
     messages: List[Dict[str, Any]] = field(default_factory=list)
     max_history: int = 20  # 最大保留消息数
+    owner: Optional[str] = None
 
 
 @dataclass
@@ -576,6 +594,7 @@ class AssistantService:
         message: str,
         session_id: Optional[str] = None,
         allowed_tools: Optional[List[str]] = None,
+        owner: Optional[str] = None,
     ) -> ChatResponse:
         """
         执行对话（非流式）
@@ -589,7 +608,7 @@ class AssistantService:
             ChatResponse 响应对象
         """
         # 获取或创建会话
-        context = await self._get_or_create_context(session_id)
+        context = await self._get_or_create_context(session_id, owner=owner)
 
         # 保存用户消息
         user_msg = await self._save_message(
@@ -644,6 +663,7 @@ class AssistantService:
         message: str,
         session_id: Optional[str] = None,
         allowed_tools: Optional[List[str]] = None,
+        owner: Optional[str] = None,
     ) -> AsyncGenerator[str, None]:
         """
         流式对话
@@ -659,7 +679,7 @@ class AssistantService:
             SSE 格式的字符串
         """
         # 获取或创建会话
-        context = await self._get_or_create_context(session_id)
+        context = await self._get_or_create_context(session_id, owner=owner)
 
         # 保存用户消息
         user_msg = await self._save_message(
@@ -758,6 +778,7 @@ class AssistantService:
         session_id: Optional[str] = None,
         limit: int = 50,
         offset: int = 0,
+        owner: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         获取对话历史（供前端展示）。
@@ -780,6 +801,11 @@ class AssistantService:
                 .order_by(ChatMessage.created_at.desc())
             )
 
+            if owner is not None:
+                query = query.join(
+                    ChatSession, ChatMessage.session_id == ChatSession.id
+                ).filter(ChatSession.owner == owner)
+
             if session_id:
                 query = query.filter(ChatMessage.session_id == session_id)
 
@@ -795,12 +821,17 @@ class AssistantService:
         finally:
             db.close()
 
-    async def clear_history(self, session_id: Optional[str] = None) -> int:
+    async def clear_history(
+        self,
+        session_id: Optional[str] = None,
+        owner: Optional[str] = None,
+    ) -> int:
         """
         清除对话历史
 
         Args:
-            session_id: 会话ID（不填则清除所有）
+            session_id: 会话ID（不填则清除当前用户全部会话）
+            owner: 归属用户（提供时仅允许操作本人会话）
 
         Returns:
             清除的消息数量
@@ -809,6 +840,38 @@ class AssistantService:
         db = session_factory()
 
         try:
+            if owner is not None:
+                if session_id:
+                    session = db.query(ChatSession).filter(ChatSession.id == session_id).first()
+                    if not session:
+                        return 0
+                    if session.owner != owner:
+                        raise PermissionError("无权操作该会话")
+                    count = db.query(ChatMessage).filter(
+                        ChatMessage.session_id == session_id
+                    ).delete(synchronize_session=False)
+                    db.delete(session)
+                    owned_ids = [session_id]
+                else:
+                    owned_ids = [
+                        sid for (sid,) in db.query(ChatSession.id)
+                        .filter(ChatSession.owner == owner)
+                        .all()
+                    ]
+                    if owned_ids:
+                        count = db.query(ChatMessage).filter(
+                            ChatMessage.session_id.in_(owned_ids)
+                        ).delete(synchronize_session=False)
+                    else:
+                        count = 0
+                    db.query(ChatSession).filter(ChatSession.owner == owner).delete(
+                        synchronize_session=False
+                    )
+                db.commit()
+                for sid in owned_ids:
+                    self._contexts.pop(sid, None)
+                return count
+
             query = db.query(ChatMessage)
 
             if session_id:
@@ -836,7 +899,12 @@ class AssistantService:
         finally:
             db.close()
 
-    async def list_sessions(self, limit: int = 20, offset: int = 0) -> Dict[str, Any]:
+    async def list_sessions(
+        self,
+        limit: int = 20,
+        offset: int = 0,
+        owner: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """
         列出所有会话
 
@@ -851,15 +919,16 @@ class AssistantService:
         db = session_factory()
 
         try:
+            query = db.query(ChatSession)
+            if owner is not None:
+                query = query.filter(ChatSession.owner == owner)
             sessions = (
-                db.query(ChatSession)
-                .order_by(ChatSession.updated_at.desc())
+                query.order_by(ChatSession.updated_at.desc())
                 .offset(offset)
                 .limit(limit)
                 .all()
             )
-
-            total = db.query(ChatSession).count()
+            total = query.count()
 
             # 对没有标题的历史会话（旧数据），回退到首条用户提问作为标题，
             # 让侧边栏显示真实问题而非「新对话」。
@@ -893,7 +962,7 @@ class AssistantService:
         finally:
             db.close()
 
-    async def delete_session(self, session_id: str) -> bool:
+    async def delete_session(self, session_id: str, owner: Optional[str] = None) -> bool:
         """
         删除指定会话
 
@@ -911,6 +980,8 @@ class AssistantService:
 
             if not session:
                 return False
+            if owner is not None and session.owner != owner:
+                raise PermissionError("无权操作该会话")
 
             # 删除关联的消息
             db.query(ChatMessage).filter(ChatMessage.session_id == session_id).delete()
@@ -926,7 +997,11 @@ class AssistantService:
         finally:
             db.close()
 
-    async def delete_sessions_batch(self, session_ids: List[str]) -> int:
+    async def delete_sessions_batch(
+        self,
+        session_ids: List[str],
+        owner: Optional[str] = None,
+    ) -> int:
         """
         批量删除会话及其历史记录。
 
@@ -950,6 +1025,8 @@ class AssistantService:
                 session = db.query(ChatSession).filter(ChatSession.id == sid).first()
                 if not session:
                     continue
+                if owner is not None and session.owner != owner:
+                    continue
                 # 删除关联消息与会话
                 db.query(ChatMessage).filter(ChatMessage.session_id == sid).delete()
                 db.delete(session)
@@ -966,10 +1043,43 @@ class AssistantService:
 
     # ========== 内部方法 ==========
 
-    async def _get_or_create_context(self, session_id: Optional[str]) -> DialogueContext:
-        """获取或创建对话上下文"""
+    async def ensure_session_access(self, session_id: Optional[str], owner: Optional[str]) -> None:
+        """在开始流式响应前校验会话归属；历史无 owner 的会话归当前用户认领。"""
+        if not session_id or owner is None:
+            return
+        context = self._contexts.get(session_id)
+        if context is not None and context.owner is not None and context.owner != owner:
+            raise PermissionError("无权访问该会话")
+
+        session_factory = _get_session_factory()
+        db = session_factory()
+        try:
+            existing = db.query(ChatSession).filter(ChatSession.id == session_id).first()
+            if not existing:
+                return
+            if existing.owner and existing.owner != owner:
+                raise PermissionError("无权访问该会话")
+            if not existing.owner:
+                existing.owner = owner
+                db.commit()
+                if context is not None:
+                    context.owner = owner
+        finally:
+            db.close()
+
+    async def _get_or_create_context(
+        self,
+        session_id: Optional[str],
+        owner: Optional[str] = None,
+    ) -> DialogueContext:
+        """获取或创建对话上下文（按 owner 校验归属）。"""
         if session_id and session_id in self._contexts:
-            return self._contexts[session_id]
+            ctx = self._contexts[session_id]
+            if owner is not None and ctx.owner is not None and ctx.owner != owner:
+                raise PermissionError("无权访问该会话")
+            if owner is not None and ctx.owner is None:
+                ctx.owner = owner
+            return ctx
 
         # 创建新会话
         new_session_id = session_id or str(uuid.uuid4())
@@ -981,8 +1091,15 @@ class AssistantService:
         try:
             existing = db.query(ChatSession).filter(ChatSession.id == new_session_id).first()
 
-            if not existing:
-                new_session = ChatSession(id=new_session_id)
+            if existing:
+                if owner is not None:
+                    if existing.owner and existing.owner != owner:
+                        raise PermissionError("无权访问该会话")
+                    if not existing.owner:
+                        existing.owner = owner
+                        db.commit()
+            else:
+                new_session = ChatSession(id=new_session_id, owner=owner)
                 db.add(new_session)
                 db.commit()
 
@@ -998,6 +1115,7 @@ class AssistantService:
             context = DialogueContext(
                 session_id=new_session_id,
                 messages=[self._message_to_dict(msg) for msg in messages],
+                owner=(existing.owner if existing and existing.owner else owner),
             )
 
             self._contexts[new_session_id] = context

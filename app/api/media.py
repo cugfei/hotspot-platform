@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse, Response
 from sqlalchemy.orm import Session
 from pathlib import Path
+import logging
 import os
 
 from app.api.auth import require_auth
@@ -17,6 +18,8 @@ from app.core.outbound import (
 )
 from app.models import User, get_db, MediaItem
 from app.services.media_service import MediaService
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/media", tags=["media"])
 
@@ -85,13 +88,14 @@ def _validate_path(file_path: str) -> tuple:
             # 路径遍历攻击检测
             return full_path, False
 
-    except Exception as e:
-        print(f"Path validation error: {e}")
+    except Exception:
+        logger.warning("Path validation error", exc_info=True)
         return Path(file_path), False
 
 
 @router.get("/items")
 async def get_media_items(
+    current_user: User = Depends(require_auth),
     article_id: Optional[int] = Query(None, description="文章ID过滤"),
     media_type: Optional[str] = Query(None, description="媒体类型过滤 (image/video)"),
     status: Optional[str] = Query(None, description="状态过滤 (pending/success/failed)"),
@@ -157,12 +161,13 @@ async def get_media_items(
             "message": "获取成功",
         }
 
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"获取媒体列表失败: {str(e)}")
+    except Exception:
+        logger.exception("获取媒体列表失败")
+        raise HTTPException(status_code=500, detail="获取媒体列表失败，请稍后重试")
 
 
 @router.get("/items/{item_id}")
-async def get_media_item(item_id: int, db: Session = Depends(get_db)):
+async def get_media_item(item_id: int, current_user: User = Depends(require_auth), db: Session = Depends(get_db)):
     """获取单个媒体文件详情"""
     try:
         item = db.query(MediaItem).filter(MediaItem.id == item_id).first()
@@ -198,12 +203,13 @@ async def get_media_item(item_id: int, db: Session = Depends(get_db)):
 
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"获取媒体详情失败: {str(e)}")
+    except Exception:
+        logger.exception("获取媒体详情失败")
+        raise HTTPException(status_code=500, detail="获取媒体详情失败，请稍后重试")
 
 
 @router.get("/files/{file_path:path}")
-async def serve_media_file(file_path: str):
+async def serve_media_file(file_path: str, current_user: User = Depends(require_auth)):
     """
     提供媒体文件的静态访问服务
 
@@ -255,8 +261,9 @@ async def serve_media_file(file_path: str):
 
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"文件服务错误: {str(e)}")
+    except Exception:
+        logger.exception("媒体文件服务错误")
+        raise HTTPException(status_code=500, detail="文件服务错误，请稍后重试")
 
 
 @router.post("/download")
@@ -299,8 +306,8 @@ async def trigger_download(
         # SSRF 防护：下载前校验目标 URL 及 DNS 解析结果均为公网地址
         try:
             await validate_outbound_url_async(url)
-        except OutboundURLBlocked as e:
-            raise HTTPException(status_code=400, detail=f"非法的下载 URL: {e}")
+        except OutboundURLBlocked:
+            raise HTTPException(status_code=400, detail="非法的下载 URL")
 
         # 可选参数
         source_platform = request.get("source_platform")
@@ -365,25 +372,27 @@ async def trigger_download(
             }
 
         except Exception as download_error:
-            # 更新失败状态
+            logger.exception("媒体下载失败")
+            # 更新失败状态（对外不暴露原始异常详情）
             media_item.status = "failed"
-            media_item.error_msg = str(download_error)
+            media_item.error_msg = "下载失败"
             db.commit()
 
             return {
                 "success": False,
                 "data": {"id": media_item.id},
-                "message": f"下载失败: {str(download_error)}",
+                "message": "下载失败，请稍后重试",
             }
 
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"触发下载失败: {str(e)}")
+    except Exception:
+        logger.exception("触发下载失败")
+        raise HTTPException(status_code=500, detail="触发下载失败，请稍后重试")
 
 
 @router.delete("/items/{item_id}")
-async def delete_media_item(item_id: int, db: Session = Depends(get_db)):
+async def delete_media_item(item_id: int, current_user: User = Depends(require_auth), db: Session = Depends(get_db)):
     """删除媒体文件记录和对应文件"""
     try:
         item = db.query(MediaItem).filter(MediaItem.id == item_id).first()
@@ -397,9 +406,9 @@ async def delete_media_item(item_id: int, db: Session = Depends(get_db)):
             if file_path.exists():
                 try:
                     file_path.unlink()
-                    print(f"Deleted file: {file_path}")
-                except Exception as e:
-                    print(f"Failed to delete file: {e}")
+                    logger.info("Deleted file: %s", file_path)
+                except Exception:
+                    logger.warning("Failed to delete file: %s", file_path, exc_info=True)
 
         # 删除数据库记录
         db.delete(item)
@@ -413,12 +422,13 @@ async def delete_media_item(item_id: int, db: Session = Depends(get_db)):
 
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"删除媒体文件失败: {str(e)}")
+    except Exception:
+        logger.exception("删除媒体文件失败")
+        raise HTTPException(status_code=500, detail="删除媒体文件失败，请稍后重试")
 
 
 @router.get("/stats")
-async def get_storage_stats(db: Session = Depends(get_db)):
+async def get_storage_stats(current_user: User = Depends(require_auth), db: Session = Depends(get_db)):
     """
     获取存储统计信息
 
@@ -483,8 +493,9 @@ async def get_storage_stats(db: Session = Depends(get_db)):
             "message": "获取统计成功",
         }
 
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"获取存储统计失败: {str(e)}")
+    except Exception:
+        logger.exception("获取存储统计失败")
+        raise HTTPException(status_code=500, detail="获取存储统计失败，请稍后重试")
 
 
 @router.get("/proxy")
@@ -551,16 +562,18 @@ async def proxy_image(
             },
         )
 
-    except OutboundResponseTooLarge as e:
-        raise HTTPException(status_code=413, detail=f"图片过大: {e}")
-    except OutboundURLBlocked as e:
-        raise HTTPException(status_code=400, detail=f"非法的图片URL: {e}")
-    except httpx.RequestError as e:
-        raise HTTPException(status_code=502, detail=f"请求失败: {e}")
+    except OutboundResponseTooLarge:
+        raise HTTPException(status_code=413, detail="图片过大")
+    except OutboundURLBlocked:
+        raise HTTPException(status_code=400, detail="非法的图片URL")
+    except httpx.RequestError:
+        logger.warning("媒体图片代理请求失败", exc_info=True)
+        raise HTTPException(status_code=502, detail="请求失败，请稍后重试")
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"代理服务错误: {str(e)}")
+    except Exception:
+        logger.exception("媒体图片代理服务错误")
+        raise HTTPException(status_code=500, detail="代理服务错误，请稍后重试")
 
 
 @router.get("/health")

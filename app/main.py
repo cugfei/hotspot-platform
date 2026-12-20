@@ -7,7 +7,7 @@ import logging
 import threading
 from datetime import datetime, timedelta
 
-from fastapi import FastAPI, Request, HTTPException
+from fastapi import FastAPI, Request, HTTPException, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -18,6 +18,8 @@ from apscheduler.triggers.cron import CronTrigger
 
 from app.api import hotspots, articles, wechat, sources, media, keywords, config, assistant, ai_analysis, notifications, sso, users, auth, casdoor, kb, rss, wechat_login, ai_filter, favorites
 from app.services.kb_import import run_kb_import
+from app.core.permission import require_superuser
+from app.core.request_guard import get_cors_allowed_origins, should_block_cookie_write
 from hot_content_bridge.config import BridgeConfig
 from hot_content_bridge.daemon import PipelineDaemon, install_signal_handlers
 from hot_content_bridge.rss_sync import RSSSyncDaemon, set_rss_daemon
@@ -30,6 +32,9 @@ _daemon_thread: threading.Thread | None = None
 
 _rss_daemon: RSSSyncDaemon | None = None
 _rss_daemon_thread: threading.Thread | None = None
+
+# 手动触发爬取的并发保护（防止重复触发导致任务堆积）
+_crawl_trigger_lock = threading.Lock()
 
 
 def _start_pipeline_daemon():
@@ -312,13 +317,25 @@ async def global_exception_handler(request: Request, exc: Exception):
     )
 
 
-# CORS 配置
+# Cookie 写请求 CSRF 防护：仅凭 trendradar_session Cookie 鉴权的写请求必须同源
+# 或携带 X-Session-Token 请求头（CORS 在其后注册以成为最外层中间件）。
+@app.middleware("http")
+async def csrf_protect_cookie_writes(request: Request, call_next):
+    if should_block_cookie_write(request):
+        return JSONResponse(
+            status_code=403,
+            content={"detail": "跨站写请求被拒绝：请使用同源页面或携带 X-Session-Token"},
+        )
+    return await call_next(request)
+
+
+# CORS 配置：白名单来自环境变量 CORS_ALLOWED_ORIGINS，禁止 "*" + credentials
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # 生产环境应该设置具体的域名
+    allow_origins=get_cors_allowed_origins(),
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization", "X-Session-Token", "X-Internal-Token", "X-Requested-With"],
 )
 
 # 注册路由
@@ -362,6 +379,38 @@ if os.path.isdir(_RSS_ADMIN_DIST):
     logger.info("RSS 控制台已挂载: /rss -> %s", _RSS_ADMIN_DIST)
 else:
     logger.warning("RSS 控制台构建目录不存在，跳过挂载: %s", _RSS_ADMIN_DIST)
+
+
+@app.get("/")
+async def root():
+    """根路径 - API 信息。"""
+    return {
+        "name": "热点发现平台 API",
+        "version": "1.0.0",
+        "docs": "/docs",
+        "redoc": "/redoc",
+    }
+
+
+@app.get("/api/status")
+async def get_status():
+    """获取系统状态（公开健康检查）。"""
+    cfg = BridgeConfig.load()
+    return {
+        "status": "ok",
+        "data_dir": str(cfg.data_dir),
+        "pipeline_daemon": {
+            "enabled": cfg.pipeline_daemon.enabled,
+            "run_on_startup": cfg.pipeline_daemon.run_on_startup,
+            "hotlist_interval_minutes": cfg.pipeline_daemon.hotlist_interval_minutes,
+            "running": _daemon is not None and _daemon_thread is not None,
+        },
+        "rss_sync": {
+            "enabled": cfg.rss_sync.enabled,
+            "running": _rss_daemon is not None and _rss_daemon_thread is not None,
+            "poll_interval_seconds": cfg.rss_sync.rss_poll_interval_seconds,
+        },
+    }
 
 
 # ========== SPA 回退（支持前端 history 路由刷新）==========
@@ -538,56 +587,34 @@ async def shutdown_event():
     _stop_rss_analysis_scheduler()
 
 
-@app.get("/")
-async def root():
-    """根路径 - API 信息。"""
-    return {
-        "name": "热点发现平台 API",
-        "version": "1.0.0",
-        "docs": "/docs",
-        "redoc": "/redoc",
-    }
-
-
-@app.get("/api/status")
-async def get_status():
-    """获取系统状态。"""
-    cfg = BridgeConfig.load()
-    return {
-        "status": "ok",
-        "data_dir": str(cfg.data_dir),
-        "pipeline_daemon": {
-            "enabled": cfg.pipeline_daemon.enabled,
-            "run_on_startup": cfg.pipeline_daemon.run_on_startup,
-            "hotlist_interval_minutes": cfg.pipeline_daemon.hotlist_interval_minutes,
-            "running": _daemon is not None and _daemon_thread is not None,
-        },
-        "rss_sync": {
-            "enabled": cfg.rss_sync.enabled,
-            "running": _rss_daemon is not None and _rss_daemon_thread is not None,
-            "poll_interval_seconds": cfg.rss_sync.rss_poll_interval_seconds,
-        },
-    }
-
-
-@app.post("/api/crawl/trigger")
-async def trigger_crawl():
-    """手动触发一次热榜数据爬取（非阻塞，后台执行）。"""
+@app.post("/api/crawl/trigger", dependencies=[Depends(require_superuser())])
+def trigger_crawl():
+    """手动触发一次热榜数据爬取（仅超级管理员，非阻塞后台执行，带并发锁）。"""
     global _daemon
     if _daemon is None:
         return {"success": False, "message": "管道调度未运行，请检查 pipeline_daemon.enabled 配置"}
 
-    import threading as _threading
+    if not _crawl_trigger_lock.acquire(blocking=False):
+        return {"success": False, "message": "已有爬取任务正在执行，请稍后再试"}
+
+    daemon = _daemon
 
     def _run_in_background():
         try:
-            _daemon.run_once()
+            daemon.run_once()
             logger.info("手动触发的爬取任务已完成")
-        except Exception as e:
-            logger.error("手动触发的爬取任务失败: %s", exc_info=True)
+        except Exception:
+            logger.exception("手动触发的爬取任务失败")
+        finally:
+            _crawl_trigger_lock.release()
 
-    t = _threading.Thread(target=_run_in_background, name="ManualCrawl", daemon=True)
-    t.start()
+    try:
+        t = threading.Thread(target=_run_in_background, name="ManualCrawl", daemon=True)
+        t.start()
+    except Exception:
+        _crawl_trigger_lock.release()
+        logger.exception("启动手动爬取线程失败")
+        return {"success": False, "message": "启动爬取任务失败，请稍后重试"}
     return {"success": True, "message": "爬取任务已在后台启动"}
 
 

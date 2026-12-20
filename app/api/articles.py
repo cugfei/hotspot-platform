@@ -6,16 +6,20 @@
 ``/articles/xxx/analysis`` 也吞掉，导致 GET 分析接口被错误路由到 get_article。
 """
 
+import logging
 import subprocess
 from typing import Optional
-from fastapi import APIRouter, HTTPException, Query, Body
+from fastapi import APIRouter, Depends, HTTPException, Query, Body
 from fastapi.concurrency import run_in_threadpool
 
+from app.api.auth import require_auth
 from app.integrations import TrendRadarReader
 from app.services.article_analysis_service import get_analysis_service
 from hot_content_bridge.config import BridgeConfig
 
-router = APIRouter()
+logger = logging.getLogger(__name__)
+
+router = APIRouter(dependencies=[Depends(require_auth)])
 
 
 @router.post("/articles/{url_norm:path}/refetch")
@@ -55,8 +59,9 @@ async def refetch_article(
             },
         }
 
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"触发重新抓取失败: {str(e)}")
+    except Exception:
+        logger.exception("触发文章重新抓取失败")
+        raise HTTPException(status_code=500, detail="触发重新抓取失败，请稍后重试")
 
 
 @router.get("/articles/{url_norm:path}/analysis")
@@ -88,8 +93,9 @@ async def get_article_analysis(
             "success": True,
             "data": analysis,
         }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"内部错误: {str(e)}")
+    except Exception:
+        logger.exception("文章分析接口内部错误")
+        raise HTTPException(status_code=500, detail="服务器内部错误，请稍后重试")
 
 
 @router.post("/articles/{url_norm:path}/analysis")
@@ -157,8 +163,9 @@ async def analyze_article(
                 "url_norm": url_norm,
             },
         }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"内部错误: {str(e)}")
+    except Exception:
+        logger.exception("文章分析接口内部错误")
+        raise HTTPException(status_code=500, detail="服务器内部错误，请稍后重试")
 
 
 @router.get("/articles/{url_norm:path}")
@@ -218,5 +225,6 @@ async def get_article(
             "data": None,
             "message": "文章尚未抓取",
         }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"内部错误: {str(e)}")
+    except Exception:
+        logger.exception("文章分析接口内部错误")
+        raise HTTPException(status_code=500, detail="服务器内部错误，请稍后重试")

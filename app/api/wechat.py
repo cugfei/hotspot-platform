@@ -13,15 +13,19 @@ from datetime import datetime
 from urllib.parse import quote, unquote, urlparse
 from fastapi import APIRouter, HTTPException, Query, Response, Body, Request, Header, Depends, status
 from sqlalchemy.orm import Session
+from app.api.auth import require_auth
 from app.core.database import get_db
 from app.core.outbound import OutboundResponseTooLarge, OutboundURLBlocked, safe_get_limited
+from app.models import User
 from app.integrations import get_wemp_client, is_wemp_running, get_wemp_base_url
 from app.services.article_analysis_service import get_analysis_service
 from app.utils.wechat_html import build_wechat_detail_body
 from bs4 import BeautifulSoup
 
-router = APIRouter()
 logger = logging.getLogger(__name__)
+
+# 微信公众号接口统一要求登录（含图片/文件代理，浏览器同源请求自动携带会话 Cookie）
+router = APIRouter(dependencies=[Depends(require_auth)])
 
 # "抓取正文" 相关常量
 FETCH_POLL_INTERVAL = 3  # 轮询间隔（秒）
@@ -277,7 +281,7 @@ def create_mock_response(data: Any, **extra) -> Dict:
 
 
 @router.get("/wechat/status")
-async def get_wechat_status():
+def get_wechat_status():
     """
     获取 we-mp-rss 服务状态。
 
@@ -296,7 +300,7 @@ async def get_wechat_status():
 
 
 @router.get("/wechat/mps")
-async def get_wechat_mps(
+def get_wechat_mps(
     limit: int = Query(10, ge=1, le=100), offset: int = Query(0, ge=0), kw: str = Query(""), status: Optional[int] = Query(None, description="状态筛选: 1=启用, 0=停用, 不传=全部")
 ):
     """
@@ -330,7 +334,7 @@ async def get_wechat_mps(
 
 
 @router.get("/wechat/mps/{mp_id}/stats")
-async def get_wechat_mp_stats(mp_id: str):
+def get_wechat_mp_stats(mp_id: str):
     """获取公众号文章统计：总数 / 有正文数 / 无正文数 / 基本信息。"""
     if not check_wemp_service():
         return create_mock_response(
@@ -360,7 +364,7 @@ async def get_wechat_mp_stats(mp_id: str):
 
 
 @router.post("/wechat/mps/{mp_id}/sync-content")
-async def sync_wechat_mp_content(mp_id: str):
+def sync_wechat_mp_content(mp_id: str):
     """触发指定公众号的正文补抓任务（代理 we-mp-rss 的 /mps/{id}/sync-content）。"""
     if not check_wemp_service():
         raise HTTPException(
@@ -378,7 +382,7 @@ async def sync_wechat_mp_content(mp_id: str):
 
 
 @router.get("/wechat/mps/search/{kw}")
-async def search_wechat_mps(kw: str, limit: int = Query(10, ge=1, le=100), offset: int = Query(0, ge=0)):
+def search_wechat_mps(kw: str, limit: int = Query(10, ge=1, le=100), offset: int = Query(0, ge=0)):
     """
     搜索微信公众号。
 
@@ -398,7 +402,7 @@ async def search_wechat_mps(kw: str, limit: int = Query(10, ge=1, le=100), offse
 
 
 @router.get("/wechat/mps/{mp_id}")
-async def get_wechat_mp(mp_id: str):
+def get_wechat_mp(mp_id: str):
     """
     获取微信公众号详情。
 
@@ -422,7 +426,7 @@ async def get_wechat_mp(mp_id: str):
 
 
 @router.get("/wechat/articles")
-async def get_wechat_articles(
+def get_wechat_articles(
     mp_id: Optional[str] = Query(None),
     limit: int = Query(20, ge=1, le=100),
     offset: int = Query(0, ge=0),
@@ -432,6 +436,7 @@ async def get_wechat_articles(
     has_content: Optional[bool] = Query(None),
     token: Optional[str] = Header(None, alias="X-Session-Token"),
     db: Session = Depends(get_db),
+    current_user: User = Depends(require_auth),
 ):
     """
     获取微信公众号文章列表。
@@ -465,26 +470,22 @@ async def get_wechat_articles(
     mapped = [_map_article(a) for a in result.get("list", [])]
 
     # 已登录用户：按用户隔离回填 is_favorite（覆盖 we-mp 全局标记），保证各用户收藏独立
-    if token:
-        try:
-            from app.api.auth import get_current_user_from_token
-            from app.services.favorites_service import get_favorited_ids
+    try:
+        from app.services.favorites_service import get_favorited_ids
 
-            u = get_current_user_from_token(token)
-            if u:
-                fav_ids = get_favorited_ids(db, u.username, "wechat", [a["id"] for a in mapped])
-                for a in mapped:
-                    a["is_favorite"] = a["id"] in fav_ids
-                if only_favorite:
-                    mapped = [a for a in mapped if a["id"] in fav_ids]
-        except Exception:
-            logger.exception("按用户回填微信收藏态失败，沿用 we-mp 全局标记")
+        fav_ids = get_favorited_ids(db, current_user.username, "wechat", [a["id"] for a in mapped])
+        for a in mapped:
+            a["is_favorite"] = a["id"] in fav_ids
+        if only_favorite:
+            mapped = [a for a in mapped if a["id"] in fav_ids]
+    except Exception:
+        logger.exception("按用户回填微信收藏态失败，沿用 we-mp 全局标记")
 
-    return {"success": True, "data": mapped, "total": len(mapped) if (token and only_favorite) else result.get("total", 0), "page": {"limit": limit, "offset": offset}}
+    return {"success": True, "data": mapped, "total": len(mapped) if only_favorite else result.get("total", 0), "page": {"limit": limit, "offset": offset}}
 
 
 @router.get("/wechat/articles/{article_id}")
-async def get_wechat_article(article_id: str, include_content: bool = Query(False)):
+def get_wechat_article(article_id: str, include_content: bool = Query(False)):
     """
     获取微信公众号文章详情。
 
@@ -537,7 +538,7 @@ def _read_wechat_from_hotdb(url_norm: str) -> str:
 
 
 @router.get("/wechat/articles/{article_id}/detail")
-async def get_wechat_article_detail(article_id: str):
+def get_wechat_article_detail(article_id: str):
     """
     获取微信公众号文章详情（热点平台文章详情页专用）。
 
@@ -644,7 +645,7 @@ def _fetch_wechat_markdown(article_id: str):
 
 
 @router.get("/wechat/articles/{article_id}/analysis")
-async def get_wechat_article_analysis(article_id: str):
+def get_wechat_article_analysis(article_id: str):
     """
     获取微信公众号文章的 AI 分析结果（若存在缓存）。
 
@@ -659,7 +660,7 @@ async def get_wechat_article_analysis(article_id: str):
 
 
 @router.post("/wechat/articles/{article_id}/analysis")
-async def analyze_wechat_article(
+def analyze_wechat_article(
     article_id: str,
     body: Dict[str, Any] = None,
 ):
@@ -854,7 +855,7 @@ def run_wechat_auto_analysis(batch: int = 0) -> Dict[str, int]:
 
 
 @router.put("/wechat/articles/{article_id}/read")
-async def mark_wechat_article_read(article_id: str, is_read: bool = Query(True)):
+def mark_wechat_article_read(article_id: str, is_read: bool = Query(True)):
     """
     标记文章阅读状态。
 
@@ -873,79 +874,62 @@ async def mark_wechat_article_read(article_id: str, is_read: bool = Query(True))
 
 
 @router.put("/wechat/articles/{article_id}/favorite")
-async def mark_wechat_article_favorite(
+def mark_wechat_article_favorite(
     article_id: str,
     is_favorite: bool = Query(True),
     token: Optional[str] = Header(None, alias="X-Session-Token"),
     db: Session = Depends(get_db),
+    current_user: User = Depends(require_auth),
 ):
-    """
-    标记文章收藏状态。
+    """标记文章收藏状态：按当前登录用户写入 user_favorites，实现用户隔离。"""
+    try:
+        from app.services.favorites_service import upsert_favorite, delete_favorite
 
-    已登录：写入当前用户的 user_favorites（item_type=wechat），实现按用户隔离；
-    游客：回退到 we-mp 全局标记（兼容旧行为，不参与用户隔离）。
-    """
-    # 已登录：按用户隔离写入 user_favorites
-    if token:
-        try:
-            from app.api.auth import get_current_user_from_token
-            from app.services.favorites_service import upsert_favorite, delete_favorite
-
-            user = get_current_user_from_token(token)
-            if user:
-                if is_favorite:
-                    # 尽量补全标题/封面等快照，便于素材中心展示
-                    title = url = cover = None
-                    art = {}
-                    try:
-                        client = get_wemp_client()
-                        art = client.get_article(article_id, include_content=False) or {}
-                        title = art.get("title")
-                        url = art.get("url")
-                        cover = art.get("pic_url")
-                    except Exception:
-                        logger.warning("获取微信文章快照失败，仅记录 id: %s", article_id)
-                    upsert_favorite(
-                        db,
-                        user.username,
-                        "wechat",
-                        article_id,
-                        title=title,
-                        url=url,
-                        cover=cover,
-                        payload={
-                            "id": article_id,
-                            "type": "wechat",
-                            "title": title,
-                            "url": url,
-                            "cover": cover,
-                            "platform": "微信公众号",
-                            "platform_name": art.get("mp_name") if isinstance(art, dict) else None,
-                            "addedAt": datetime.now().isoformat(),
-                        },
-                    )
-                else:
-                    delete_favorite(db, user.username, "wechat", article_id)
-                return {
-                    "success": True,
-                    "data": {"article_id": article_id, "is_favorite": is_favorite},
-                }
-        except Exception as e:
-            logger.exception("按用户写入微信收藏失败: %s", article_id)
-            raise HTTPException(status_code=500, detail=f"收藏失败: {e}")
-
-    # 游客：回退到 we-mp 全局标记（兼容旧行为）
-    if not check_wemp_service():
-        logger.warning(f"Mock 模式下无法标记文章收藏状态: {article_id}")
-        return create_mock_response(data={"success": False, "message": "当前为演示模式，无法修改数据。请启动 we-mp-rss 服务后重试。", "article_id": article_id, "is_favorite": is_favorite})
-
-    client = get_wemp_client()
-    result = client.mark_article_favorite(article_id, is_favorite=is_favorite)
-    return {"success": True, "data": result}
+        if is_favorite:
+            title = url = cover = None
+            art = {}
+            try:
+                client = get_wemp_client()
+                art = client.get_article(article_id, include_content=False) or {}
+                title = art.get("title")
+                url = art.get("url")
+                cover = art.get("pic_url")
+            except Exception:
+                logger.warning("获取微信文章快照失败，仅记录 id: %s", article_id)
+            upsert_favorite(
+                db,
+                current_user.username,
+                "wechat",
+                article_id,
+                title=title,
+                url=url,
+                cover=cover,
+                payload={
+                    "id": article_id,
+                    "type": "wechat",
+                    "title": title,
+                    "url": url,
+                    "cover": cover,
+                    "platform": "微信公众号",
+                    "platform_name": art.get("mp_name") if isinstance(art, dict) else None,
+                    "addedAt": datetime.now().isoformat(),
+                },
+            )
+        else:
+            delete_favorite(db, current_user.username, "wechat", article_id)
+        return {
+            "success": True,
+            "data": {"article_id": article_id, "is_favorite": is_favorite},
+        }
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("按用户写入微信收藏失败: %s", article_id)
+        raise HTTPException(status_code=500, detail="收藏失败，请稍后重试")
 
 
 @router.post("/wechat/articles/{article_id}/refresh")
-async def refresh_wechat_article(article_id: str):
+def refresh_wechat_article(article_id: str):
     """
     刷新单篇文章。
 
@@ -964,7 +948,7 @@ async def refresh_wechat_article(article_id: str):
 
 
 @router.get("/wechat/articles/refresh/tasks/{task_id}")
-async def get_wechat_refresh_task(task_id: str):
+def get_wechat_refresh_task(task_id: str):
     """
     查询文章刷新任务状态。
 
@@ -983,7 +967,7 @@ async def get_wechat_refresh_task(task_id: str):
 
 
 @router.post("/wechat/articles/{article_id}/fetch-content")
-async def fetch_wechat_article_content(article_id: str):
+def fetch_wechat_article_content(article_id: str):
     """
     抓取微信文章正文并返回 Markdown。
 
@@ -1075,7 +1059,7 @@ FEATURED_MP_NAME = "精选文章"
 
 
 @router.post("/wechat/featured/article")
-async def add_wechat_featured_article(payload: Dict[str, Any] = Body(..., description='请求体: {"url": "公众号文章链接"}')):
+def add_wechat_featured_article(payload: Dict[str, Any] = Body(..., description='请求体: {"url": "公众号文章链接"}')):
     """
     手动添加一篇精选公众号文章（不订阅整个公众号）。
 
@@ -1113,7 +1097,7 @@ async def add_wechat_featured_article(payload: Dict[str, Any] = Body(..., descri
 
 
 @router.get("/wechat/featured/article/tasks/{task_id}")
-async def get_wechat_featured_article_task(task_id: str):
+def get_wechat_featured_article_task(task_id: str):
     """查询精选文章添加任务状态。"""
     if not check_wemp_service():
         raise HTTPException(
@@ -1222,8 +1206,9 @@ async def proxy_wemp_files(path: str, request: Request):
                 target,
                 headers={"host": _wemp_files_base().split("://")[-1]},
             )
-    except Exception as e:  # noqa: BLE001
-        raise HTTPException(status_code=502, detail=f"获取资源失败: {e}")
+    except Exception:  # noqa: BLE001
+        logger.exception("代理 we-mp-rss 静态资源失败")
+        raise HTTPException(status_code=502, detail="获取资源失败，请稍后重试")
     body = upstream.content
     return Response(
         content=body,
@@ -1296,10 +1281,10 @@ async def proxy_wechat_image(url: str = Query(..., description="原始图片 URL
         )
     except HTTPException:
         raise
-    except OutboundResponseTooLarge as e:
-        raise HTTPException(status_code=413, detail=f"图片过大: {e}")
-    except OutboundURLBlocked as e:
-        raise HTTPException(status_code=400, detail=f"非法的图片 URL: {e}")
-    except Exception as e:
-        logger.warning(f"代理微信图片失败: {e}")
+    except OutboundResponseTooLarge:
+        raise HTTPException(status_code=413, detail="图片过大")
+    except OutboundURLBlocked:
+        raise HTTPException(status_code=400, detail="非法的图片 URL")
+    except Exception:
+        logger.exception("代理微信图片失败")
         raise HTTPException(status_code=502, detail="图片代理失败")

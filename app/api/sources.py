@@ -2,8 +2,10 @@
 """采集源配置 API - 热榜源、网站源、公众号源、浏览器配置"""
 
 import json
+import logging
 import sqlite3
 import subprocess
+import threading
 import uuid
 from datetime import datetime, date as date_type
 from pathlib import Path
@@ -27,7 +29,10 @@ from app.integrations import get_wemp_client, is_wemp_running
 from app.core.permission import require_superuser
 from app.core.redaction import mask_sensitive_data
 
-router = APIRouter()
+logger = logging.getLogger(__name__)
+
+# 采集源配置属于后台管理能力：统一要求超级管理员
+router = APIRouter(dependencies=[Depends(require_superuser())])
 
 
 # ============ 工具函数：获取今日日库路径 ============
@@ -286,8 +291,9 @@ async def get_hot_sources(db: Session = Depends(get_db)):
                 ]
             }
         }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        logger.exception("获取热榜源配置失败")
+        raise HTTPException(status_code=500, detail="获取热榜源配置失败，请稍后重试")
 
 
 @router.put("/hot-sources")
@@ -339,8 +345,9 @@ async def update_hot_sources(request: Dict[str, Any], db: Session = Depends(get_
             print(f"[sources] DB 同步失败（config.yaml 已保存）: {db_err}")
             return {"success": True, "message": "热榜源配置已同步到 config.yaml（数据库暂时不可用）"}
 
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"保存失败: {str(e)}")
+    except Exception:
+        logger.exception("保存热榜源配置失败")
+        raise HTTPException(status_code=500, detail="保存失败，请稍后重试")
 
 
 def _sync_to_database(db: Session, request: Dict[str, Any]):
@@ -465,8 +472,9 @@ async def retry_platform(platform_id: str, request: PlatformRetryRequest = Platf
             raise HTTPException(status_code=404, detail=f"平台 '{platform_id}' 不在配置中")
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"读取配置失败: {e}")
+    except Exception:
+        logger.exception("读取配置失败")
+        raise HTTPException(status_code=500, detail="读取配置失败，请稍后重试")
 
     # 构建命令
     repo_root = Path(__file__).parent.parent.parent
@@ -481,11 +489,21 @@ async def retry_platform(platform_id: str, request: PlatformRetryRequest = Platf
         proc = subprocess.Popen(
             cmd,
             cwd=str(repo_root),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
             creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0,
         )
+
+        def _reap_process() -> None:
+            try:
+                returncode = proc.wait()
+                if returncode != 0:
+                    logger.warning("平台重试采集进程退出码非 0: platform=%s rc=%s", platform_id, returncode)
+            except Exception:  # noqa: BLE001
+                logger.exception("等待平台重试采集进程结束失败: platform=%s", platform_id)
+
+        threading.Thread(target=_reap_process, name=f"ReapPlatformRetry-{platform_id}", daemon=True).start()
         # 异步启动，不等待完成（采集可能需要较长时间）
         return {
             "success": True,
@@ -496,8 +514,9 @@ async def retry_platform(platform_id: str, request: PlatformRetryRequest = Platf
                 "pid": proc.pid,
             }
         }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"触发重试失败: {e}")
+    except Exception:
+        logger.exception("触发平台重试失败")
+        raise HTTPException(status_code=500, detail="触发重试失败，请稍后重试")
 
 
 @router.get("/config-yaml", dependencies=[Depends(require_superuser())])
@@ -509,8 +528,9 @@ async def get_config_yaml():
             "success": True,
             "data": mask_sensitive_data(config)
         }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"读取配置文件失败: {str(e)}")
+    except Exception:
+        logger.exception("读取配置文件失败")
+        raise HTTPException(status_code=500, detail="读取配置文件失败，请稍后重试")
 
 
 # ============ 6.3 网站源配置 API ============
@@ -704,8 +724,9 @@ async def trigger_wechat_fetch(feed_id: int, db: Session = Depends(get_db)):
             "message": "抓取任务已触发",
             "data": {"task_id": result.get("task_id") if result else None}
         }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"触发抓取失败: {str(e)}")
+    except Exception:
+        logger.exception("触发公众号抓取失败")
+        raise HTTPException(status_code=500, detail="触发抓取失败，请稍后重试")
 
 
 # ============ 6.6 浏览器配置文件管理 API ============

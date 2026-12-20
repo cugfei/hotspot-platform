@@ -8,9 +8,12 @@
 import logging
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
+
+from app.api.auth import require_auth
+from app.models import User
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +63,7 @@ class BatchDeleteSessionsRequest(BaseModel):
 
 
 @router.post("/assistant/chat")
-async def chat(request: ChatRequest):
+async def chat(request: ChatRequest, current_user: User = Depends(require_auth)):
     """
     智能助手对话端点
 
@@ -78,14 +81,17 @@ async def chat(request: ChatRequest):
         from app.services.assistant_service import AssistantService
 
         service = AssistantService()
+        owner = current_user.username
 
         if request.stream:
-            # 流式响应
+            # 流式响应前先校验会话归属，避免越权读取他人上下文
+            await service.ensure_session_access(request.session_id, owner)
             return StreamingResponse(
                 service.stream_chat(
                     message=request.message,
                     session_id=request.session_id,
                     allowed_tools=request.tools,
+                    owner=owner,
                 ),
                 media_type="text/event-stream",
                 headers={
@@ -99,6 +105,7 @@ async def chat(request: ChatRequest):
                 message=request.message,
                 session_id=request.session_id,
                 allowed_tools=request.tools,
+                owner=owner,
             )
 
             return {
@@ -106,13 +113,18 @@ async def chat(request: ChatRequest):
                 "data": result,
             }
 
-    except Exception as e:
-        logger.error(f"对话处理失败: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"内部错误: {str(e)}") from e
+    except HTTPException:
+        raise
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except Exception:
+        logger.exception("对话处理失败")
+        raise HTTPException(status_code=500, detail="对话处理失败，请稍后重试")
 
 
 @router.get("/assistant/history")
 async def get_chat_history(
+    current_user: User = Depends(require_auth),
     session_id: str | None = Query(None, description="会话ID"),
     limit: int = Query(50, description="返回条数限制"),
     offset: int = Query(0, description="偏移量"),
@@ -136,6 +148,7 @@ async def get_chat_history(
             session_id=session_id,
             limit=limit,
             offset=offset,
+            owner=current_user.username,
         )
 
         return {
@@ -147,13 +160,16 @@ async def get_chat_history(
             },
         }
 
-    except Exception as e:
-        logger.error(f"获取历史记录失败: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"内部错误: {str(e)}") from e
+    except Exception:
+        logger.exception("获取历史记录失败")
+        raise HTTPException(status_code=500, detail="获取历史记录失败，请稍后重试")
 
 
 @router.post("/assistant/history/clear")
-async def clear_chat_history(request: ClearHistoryRequest):
+async def clear_chat_history(
+    request: ClearHistoryRequest,
+    current_user: User = Depends(require_auth),
+):
     """
     清除对话历史
 
@@ -167,7 +183,10 @@ async def clear_chat_history(request: ClearHistoryRequest):
         from app.services.assistant_service import AssistantService
 
         service = AssistantService()
-        cleared_count = await service.clear_history(session_id=request.session_id)
+        cleared_count = await service.clear_history(
+            session_id=request.session_id,
+            owner=current_user.username,
+        )
 
         return {
             "success": True,
@@ -177,13 +196,15 @@ async def clear_chat_history(request: ClearHistoryRequest):
             },
         }
 
-    except Exception as e:
-        logger.error(f"清除历史记录失败: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"内部错误: {str(e)}") from e
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except Exception:
+        logger.exception("清除历史记录失败")
+        raise HTTPException(status_code=500, detail="清除历史记录失败，请稍后重试")
 
 
 @router.get("/assistant/tools")
-async def list_tools():
+async def list_tools(current_user: User = Depends(require_auth)):
     """
     列出所有可用工具
 
@@ -204,13 +225,17 @@ async def list_tools():
             },
         }
 
-    except Exception as e:
-        logger.error(f"获取工具列表失败: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"内部错误: {str(e)}") from e
+    except Exception:
+        logger.exception("获取工具列表失败")
+        raise HTTPException(status_code=500, detail="获取工具列表失败，请稍后重试")
 
 
 @router.post("/assistant/tools/{tool_name}/invoke")
-async def invoke_tool(tool_name: str, request: ToolInvokeRequest):
+async def invoke_tool(
+    tool_name: str,
+    request: ToolInvokeRequest,
+    current_user: User = Depends(require_auth),
+):
     """
     调用指定工具
 
@@ -236,13 +261,14 @@ async def invoke_tool(tool_name: str, request: ToolInvokeRequest):
             "data": result,
         }
 
-    except Exception as e:
-        logger.error(f"工具调用失败: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"内部错误: {str(e)}") from e
+    except Exception:
+        logger.exception("工具调用失败")
+        raise HTTPException(status_code=500, detail="工具调用失败，请稍后重试")
 
 
 @router.get("/assistant/sessions")
 async def list_sessions(
+    current_user: User = Depends(require_auth),
     limit: int = Query(20, description="返回数量"),
     offset: int = Query(0, description="偏移量"),
 ):
@@ -256,20 +282,24 @@ async def list_sessions(
         from app.services.assistant_service import AssistantService
 
         service = AssistantService()
-        sessions = await service.list_sessions(limit=limit, offset=offset)
+        sessions = await service.list_sessions(
+            limit=limit,
+            offset=offset,
+            owner=current_user.username,
+        )
 
         return {
             "success": True,
             "data": sessions,
         }
 
-    except Exception as e:
-        logger.error(f"获取会话列表失败: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"内部错误: {str(e)}") from e
+    except Exception:
+        logger.exception("获取会话列表失败")
+        raise HTTPException(status_code=500, detail="获取会话列表失败，请稍后重试")
 
 
 @router.delete("/assistant/sessions/{session_id}")
-async def delete_session(session_id: str):
+async def delete_session(session_id: str, current_user: User = Depends(require_auth)):
     """
     删除指定会话及其历史记录
 
@@ -283,7 +313,7 @@ async def delete_session(session_id: str):
         from app.services.assistant_service import AssistantService
 
         service = AssistantService()
-        deleted = await service.delete_session(session_id)
+        deleted = await service.delete_session(session_id, owner=current_user.username)
 
         if not deleted:
             raise HTTPException(status_code=404, detail="会话不存在")
@@ -295,13 +325,18 @@ async def delete_session(session_id: str):
 
     except HTTPException:
         raise
-    except Exception as e:
-        logger.error(f"删除会话失败: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"内部错误: {str(e)}") from e
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except Exception:
+        logger.exception("删除会话失败")
+        raise HTTPException(status_code=500, detail="删除会话失败，请稍后重试")
 
 
 @router.post("/assistant/sessions/batch-delete")
-async def delete_sessions_batch(request: BatchDeleteSessionsRequest):
+async def delete_sessions_batch(
+    request: BatchDeleteSessionsRequest,
+    current_user: User = Depends(require_auth),
+):
     """
     批量删除多个会话及其历史记录
 
@@ -315,7 +350,10 @@ async def delete_sessions_batch(request: BatchDeleteSessionsRequest):
         from app.services.assistant_service import AssistantService
 
         service = AssistantService()
-        deleted = await service.delete_sessions_batch(request.session_ids)
+        deleted = await service.delete_sessions_batch(
+            request.session_ids,
+            owner=current_user.username,
+        )
 
         return {
             "success": True,
@@ -325,13 +363,13 @@ async def delete_sessions_batch(request: BatchDeleteSessionsRequest):
             },
         }
 
-    except Exception as e:
-        logger.error(f"批量删除会话失败: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"内部错误: {str(e)}") from e
+    except Exception:
+        logger.exception("批量删除会话失败")
+        raise HTTPException(status_code=500, detail="批量删除会话失败，请稍后重试")
 
 
 @router.get("/assistant/config")
-async def get_assistant_config():
+async def get_assistant_config(current_user: User = Depends(require_auth)):
     """
     获取智能助手配置信息
 
@@ -361,9 +399,9 @@ async def get_assistant_config():
             "data": config,
         }
 
-    except Exception as e:
-        logger.error(f"获取配置失败: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"内部错误: {str(e)}") from e
+    except Exception:
+        logger.exception("获取配置失败")
+        raise HTTPException(status_code=500, detail="获取配置失败，请稍后重试")
 
 
 def _get_system_prompt() -> str:

@@ -66,10 +66,44 @@ SESSION_COOKIE_NAME = "trendradar_session"
 # ========== 工具函数 ==========
 
 def get_session_token(username: str, remember_me: bool) -> str:
-    """生成 session token"""
+    """生成 session token（客户端持有原始 token，数据库仅存 sha256 摘要）。"""
     import time
     raw = f"{username}:{secrets.token_hex(32)}:{time.time()}"
     return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def hash_session_token(token: str) -> str:
+    """对会话 token 做 sha256 摘要，用于数据库持久化存储。"""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def lookup_session_by_token(db: Session, token: str):
+    """按原始 token 查找会话：优先匹配 sha256 摘要，兼容历史明文会话并平滑迁移。"""
+    if not token:
+        return None
+    hashed = hash_session_token(token)
+    sess = db.query(UserSession).filter(UserSession.token == hashed).first()
+    if sess:
+        return sess
+
+    # 兼容旧库存量明文 token：命中后迁移为 sha256 摘要，避免存量会话直接失效
+    legacy = db.query(UserSession).filter(UserSession.token == token).first()
+    if not legacy:
+        return None
+    existing = db.query(UserSession).filter(UserSession.token == hashed).first()
+    if existing:
+        try:
+            db.delete(legacy)
+            db.commit()
+        except Exception:  # noqa: BLE001
+            db.rollback()
+        return existing
+    try:
+        legacy.token = hashed
+        db.commit()
+    except Exception:  # noqa: BLE001
+        db.rollback()
+    return legacy
 
 
 def _session_cookie_secure(request: Request) -> bool:
@@ -131,7 +165,7 @@ def create_session(db: Session, user: User, remember_me: bool, request: Request)
     expire_days = REMEMBER_ME_DAYS if remember_me else SESSION_EXPIRE_DAYS
 
     db.add(UserSession(
-        token=token,
+        token=hash_session_token(token),
         username=user.username,
         role=user.role,
         created_at=datetime.utcnow(),
@@ -155,11 +189,16 @@ def invalidate_old_sessions(db: Session, username: str) -> int:
 
 
 def invalidate_other_sessions(db: Session, username: str, current_token: str) -> int:
-    """使除当前 token 外的同用户会话失效，返回失效数量"""
+    """使除当前 token 外的同用户会话失效，返回失效数量（兼容明文/摘要 token）。"""
+    hashed = hash_session_token(current_token) if current_token else ""
     removed = (
         db.query(UserSession)
-        .filter(UserSession.username == username, UserSession.token != current_token)
-        .delete()
+        .filter(
+            UserSession.username == username,
+            UserSession.token != hashed,
+            UserSession.token != current_token,
+        )
+        .delete(synchronize_session=False)
     )
     if removed:
         db.commit()
@@ -182,7 +221,7 @@ def _load_user_by_token(db: Session, token: str) -> Optional[User]:
     """在指定 session 中校验 token 并返回用户，供 require_auth 与只读场景复用。"""
     if not token:
         return None
-    sess = db.query(UserSession).filter(UserSession.token == token).first()
+    sess = lookup_session_by_token(db, token)
     if not sess:
         return None
 
@@ -192,7 +231,13 @@ def _load_user_by_token(db: Session, token: str) -> Optional[User]:
         db.commit()
         return None
 
-    return db.query(User).filter(User.username == sess.username).first()
+    user = db.query(User).filter(User.username == sess.username).first()
+    if not user:
+        return None
+    # 会话校验时同步复查锁定状态：锁定期间拒绝该用户已有会话
+    if user.locked_until and user.locked_until > datetime.utcnow():
+        return None
+    return user
 
 
 def require_auth(
@@ -253,7 +298,7 @@ def get_user_permissions(db: Session, role: str) -> list:
 # ========== 注册 ==========
 
 @router.post("/register", response_model=RegisterResponse, summary="用户注册")
-async def register(req: RegisterRequest, db: Session = Depends(get_db)):
+def register(req: RegisterRequest, db: Session = Depends(get_db)):
     """
     注册新用户
     - 用户名：3-20 位字母/数字/下划线，唯一
@@ -311,7 +356,7 @@ async def register(req: RegisterRequest, db: Session = Depends(get_db)):
 # ========== 登录 ==========
 
 @router.post("/login", response_model=LoginResponse, summary="本地登录")
-async def login(req: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
+def login(req: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
     """
     使用本地账号密码登录
     - 单点登录：新登录会使旧会话失效
@@ -421,12 +466,12 @@ async def login(req: LoginRequest, request: Request, response: Response, db: Ses
 # ========== 退出登录 ==========
 
 @router.post("/logout", response_model=LogoutResponse, summary="退出登录")
-async def logout(request: Request, response: Response, db: Session = Depends(get_db)):
+def logout(request: Request, response: Response, db: Session = Depends(get_db)):
     """退出当前登录，清除服务端会话与 HttpOnly 会话 Cookie"""
     token = extract_session_token(request)
     clear_session_cookie(response, request)
     if token:
-        sess = db.query(UserSession).filter(UserSession.token == token).first()
+        sess = lookup_session_by_token(db, token)
         if sess:
             username = sess.username
             db.delete(sess)
@@ -440,8 +485,27 @@ async def logout(request: Request, response: Response, db: Session = Depends(get
 # ========== 当前用户信息 ==========
 
 @router.get("/me", response_model=UserInfoResponse, summary="当前用户信息")
-async def get_me(current_user: User = Depends(require_auth), db: Session = Depends(get_db)):
-    """获取当前登录用户的详细信息"""
+def get_me(
+    request: Request,
+    response: Response,
+    current_user: User = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    """获取当前登录用户的详细信息。
+
+    兼容升级场景：老用户浏览器仅持有 localStorage 中的 X-Session-Token 而缺少
+    HttpOnly 会话 Cookie 时，在此顺手补发 Cookie，避免后续 <img>/<iframe> 请求 401。
+    """
+    header_token = (request.headers.get("X-Session-Token") or "").strip()
+    if header_token and not request.cookies.get(SESSION_COOKIE_NAME):
+        sess = lookup_session_by_token(db, header_token)
+        remember_me = bool(
+            sess
+            and sess.created_at
+            and sess.expires_at
+            and (sess.expires_at - sess.created_at) > timedelta(days=SESSION_EXPIRE_DAYS)
+        )
+        set_session_cookie(response, request, header_token, remember_me=remember_me)
     return UserInfoResponse(
         username=current_user.username,
         nickname=current_user.nickname,
@@ -458,7 +522,7 @@ async def get_me(current_user: User = Depends(require_auth), db: Session = Depen
 
 
 @router.get("/permissions", response_model=PermissionInfoResponse, summary="当前权限列表")
-async def get_permissions(current_user: User = Depends(require_auth), db: Session = Depends(get_db)):
+def get_permissions(current_user: User = Depends(require_auth), db: Session = Depends(get_db)):
     """获取当前用户的角色和权限列表"""
     perms = get_user_permissions(db, current_user.role)
     return PermissionInfoResponse(
@@ -472,7 +536,7 @@ async def get_permissions(current_user: User = Depends(require_auth), db: Sessio
 # ========== 个人中心 ==========
 
 @router.get("/profile", response_model=dict, summary="个人信息")
-async def get_profile(current_user: User = Depends(require_auth)):
+def get_profile(current_user: User = Depends(require_auth)):
     """获取个人中心信息"""
     return {
         "code": 0,
@@ -493,7 +557,7 @@ async def get_profile(current_user: User = Depends(require_auth)):
 
 
 @router.put("/profile", response_model=dict, summary="修改个人信息")
-async def update_profile(
+def update_profile(
     req: ProfileUpdateRequest,
     current_user: User = Depends(require_auth),
     db: Session = Depends(get_db),
@@ -532,12 +596,14 @@ async def update_profile(
 
 
 @router.post("/profile/change-password", response_model=dict, summary="修改密码")
-async def change_password(
+def change_password(
     req: ChangePasswordRequest,
+    request: Request,
+    response: Response,
     current_user: User = Depends(require_auth),
     db: Session = Depends(get_db),
 ):
-    """修改自己的密码"""
+    """修改自己的密码（成功后吊销该用户全部已有会话）"""
     # 1. 验证旧密码
     if not verify_password(req.old_password, current_user.password_hash):
         raise HTTPException(status_code=400, detail="旧密码不正确")
@@ -551,18 +617,22 @@ async def change_password(
     if not valid:
         raise HTTPException(status_code=400, detail=f"新密码不符合要求: {err_msg}")
 
-    # 4. 更新密码
+    # 4. 更新密码并吊销该用户全部已有会话（包括当前会话）
     current_user.password_hash = hash_password(req.new_password)
     current_user.force_change_password = False  # 清除强制改密标记
     current_user.updated_at = datetime.utcnow()
+    db.query(UserSession).filter(
+        UserSession.username == current_user.username
+    ).delete(synchronize_session=False)
     db.commit()
+    clear_session_cookie(response, request)
 
-    logger.info(f"用户 {current_user.username} 已修改密码")
+    logger.info(f"用户 {current_user.username} 已修改密码，并吊销全部已有会话")
     return {"code": 0, "message": "密码修改成功"}
 
 
 @router.get("/profile/login-history", response_model=dict, summary="登录历史")
-async def get_login_history(
+def get_login_history(
     limit: int = 10,
     current_user: User = Depends(require_auth),
     db: Session = Depends(get_db),
@@ -594,13 +664,13 @@ async def get_login_history(
 # ========== 个性化偏好 ==========
 
 @router.get("/preferences", summary="获取个性化偏好")
-async def get_preferences(current_user: User = Depends(require_auth)):
+def get_preferences(current_user: User = Depends(require_auth)):
     """获取当前用户的个性化偏好设置"""
     return {"code": 0, "data": current_user.preferences or {}}
 
 
 @router.put("/preferences", summary="更新个性化偏好")
-async def update_preferences(
+def update_preferences(
     req: PreferencesUpdateRequest,
     current_user: User = Depends(require_auth),
     db: Session = Depends(get_db),
@@ -677,7 +747,7 @@ def _push_avatar_history(db: Session, username: str, avatar_url: str):
 
 
 @router.post("/profile/avatar", summary="上传头像")
-async def upload_avatar(
+def upload_avatar(
     file: UploadFile = File(...),
     current_user: User = Depends(require_auth),
     db: Session = Depends(get_db),
@@ -692,7 +762,7 @@ async def upload_avatar(
     from app.api.media import media_service
 
     MAX_AVATAR = 2 * 1024 * 1024
-    data = await file.read()
+    data = file.file.read()
     if len(data) > MAX_AVATAR:
         raise HTTPException(status_code=400, detail="头像文件不能超过 2MB")
 
@@ -722,7 +792,7 @@ async def upload_avatar(
 
 
 @router.get("/profile/avatar/history", summary="头像历史列表")
-async def get_avatar_history(
+def get_avatar_history(
     current_user: User = Depends(require_auth),
     db: Session = Depends(get_db),
 ):
@@ -739,7 +809,7 @@ class AvatarRestoreRequest(BaseModel):
 
 
 @router.post("/profile/avatar/restore", summary="恢复历史头像")
-async def restore_avatar(
+def restore_avatar(
     req: AvatarRestoreRequest,
     current_user: User = Depends(require_auth),
     db: Session = Depends(get_db),
@@ -759,7 +829,7 @@ async def restore_avatar(
 
 
 @router.delete("/profile/avatar/history/{item_id}", summary="删除历史头像")
-async def delete_avatar_history(
+def delete_avatar_history(
     item_id: int,
     current_user: User = Depends(require_auth),
     db: Session = Depends(get_db),
@@ -787,7 +857,7 @@ async def delete_avatar_history(
 # ========== 退出其他设备 ==========
 
 @router.post("/logout-all", summary="退出其他设备")
-async def logout_all(
+def logout_all(
     request: Request,
     current_user: User = Depends(require_auth),
     db: Session = Depends(get_db),
@@ -805,7 +875,7 @@ async def logout_all(
 # ========== 我的数据/活动统计 ==========
 
 @router.get("/profile/stats", summary="我的数据/活动统计")
-async def get_profile_stats(
+def get_profile_stats(
     current_user: User = Depends(require_auth),
     db: Session = Depends(get_db),
 ):
@@ -865,7 +935,7 @@ async def get_profile_stats(
 
 @router.put("/users/{username}/reset-password", response_model=ResetPasswordResponse,
              summary="管理员重置密码")
-async def reset_user_password(
+def reset_user_password(
     username: str,
     current_user: User = Depends(require_auth),
     db: Session = Depends(get_db),
@@ -889,9 +959,11 @@ async def reset_user_password(
     target.password_hash = hash_password(temp_pwd)
     target.force_change_password = True  # 强制改密标记
     target.updated_at = datetime.utcnow()
+    # 重置密码后吊销目标用户全部已有会话
+    db.query(UserSession).filter(UserSession.username == username).delete(synchronize_session=False)
     db.commit()
 
-    logger.warning(f"管理员 {current_user.username} 重置了用户 {username} 的密码")
+    logger.warning(f"管理员 {current_user.username} 重置了用户 {username} 的密码，并吊销其全部会话")
     return ResetPasswordResponse(
         success=True,
         message=f"已为用户 {username} 重置密码，请将临时密码告知对方",

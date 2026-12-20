@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 # 全局引擎和会话工厂
 _engine = None
 _session_factory = None
-_lock = threading.Lock()
+_lock = threading.RLock()  # 可重入：get_session_factory 持锁时会再次调用 get_engine
 
 
 class DatabaseConfig:

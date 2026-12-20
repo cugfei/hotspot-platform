@@ -304,7 +304,7 @@ class AIAnalysisService:
                                              .first()
                         if report_obj:
                             report_obj.status = "failed"
-                            report_obj.error_message = str(e)
+                            report_obj.error_message = "分析任务执行失败"
                             report_obj.completed_at = datetime.utcnow()
                             error_db.commit()
                         error_db.close()
@@ -318,9 +318,9 @@ class AIAnalysisService:
 
             return AnalysisResult(success=True, report_id=report.id)
 
-        except Exception as e:
-            logger.error(f"触发分析失败: {e}", exc_info=True)
-            return AnalysisResult(success=False, error=str(e))
+        except Exception:
+            logger.exception("触发分析失败")
+            return AnalysisResult(success=False, error="触发分析失败，请稍后重试")
 
     async def _execute_analysis(
         self,
@@ -350,14 +350,14 @@ class AIAnalysisService:
             days_param = (params or {}).get('days', 1) if params else 1
 
             if date_param:
-                _, hotspots = reader.get_hotspots_with_articles(date_param)
+                _, hotspots = await asyncio.to_thread(reader.get_hotspots_with_articles, date_param)
             elif days_param and days_param > 1:
-                all_hotspots, _ = reader.get_all_hotspots_with_articles()
+                all_hotspots, _ = await asyncio.to_thread(reader.get_all_hotspots_with_articles)
                 hotspots = all_hotspots[:min(days_param * 50, len(all_hotspots))]
             else:
                 from datetime import date as date_type
                 today = date_type.today().strftime('%Y-%m-%d')
-                _, hotspots = reader.get_hotspots_with_articles(today)
+                _, hotspots = await asyncio.to_thread(reader.get_hotspots_with_articles, today)
 
             if not hotspots:
                 return AnalysisResult(
@@ -397,9 +397,9 @@ class AIAnalysisService:
                 stats=stats
             )
 
-        except Exception as e:
-            logger.error(f"执行分析失败: {e}", exc_info=True)
-            return AnalysisResult(success=False, error=str(e))
+        except Exception:
+            logger.exception("执行分析失败")
+            return AnalysisResult(success=False, error="执行分析失败，请稍后重试")
 
     def _prepare_template_params(
         self,

@@ -183,9 +183,7 @@ async def acall_llm(
 
     复用 call_llm 的异常吞没与降级语义（失败 / 无 key 返回 None），调用方降级行为不变。
     """
-    loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(
-        None,
+    return await asyncio.to_thread(
         functools.partial(
             call_llm,
             system_prompt,
@@ -194,5 +192,5 @@ async def acall_llm(
             max_tokens=max_tokens,
             timeout=timeout,
             json_mode=json_mode,
-        ),
+        )
     )

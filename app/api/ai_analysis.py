@@ -7,16 +7,21 @@
 - 获取单个 HTML 文件的完整内容
 """
 
+import logging
 import os
 import re
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 from datetime import datetime
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
-router = APIRouter()
+from app.api.auth import require_auth
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(dependencies=[Depends(require_auth)])
 
 
 # ========== 路径配置 ==========
@@ -146,8 +151,20 @@ async def list_html_reports(
                 "base_dir": str(_HTML_BASE_DIR),
             }
         )
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"读取报告列表失败: {str(e)}")
+    except Exception:
+        logger.exception("读取 HTML 报告列表失败")
+        raise HTTPException(status_code=500, detail="读取报告列表失败，请稍后重试")
+
+
+@router.get("/ai-analysis/html-reports/raw/{path:path}")
+async def get_html_report_raw(
+    path: str,
+):
+    """获取单个 HTML 报告的原始内容（供前端 iframe 加载使用）。
+
+    path 格式："YYYY-MM-DD/HH-MM.html"
+    """
+    return await get_html_report_content(path)
 
 
 @router.get("/ai-analysis/html-reports/{path:path}")
@@ -186,16 +203,6 @@ async def get_html_report_content(
 
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"读取报告失败: {str(e)}")
-
-
-@router.get("/ai-analysis/html-reports/raw/{path:path}")
-async def get_html_report_raw(
-    path: str,
-):
-    """获取单个 HTML 报告的原始内容（供前端 iframe 加载使用）。
-
-    path 格式："YYYY-MM-DD/HH-MM.html"
-    """
-    return await get_html_report_content(path)
+    except Exception:
+        logger.exception("读取 HTML 报告失败")
+        raise HTTPException(status_code=500, detail="读取报告失败，请稍后重试")

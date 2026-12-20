@@ -1104,14 +1104,25 @@ def test_high2_httponly_session_cookie_for_media_proxy_and_logout(monkeypatch, d
     assert client.get("/api/media/proxy?url=https://public.example.com/a.png").status_code == 401
 
 
-async def test_medium3_wechat_proxy_image_hardened(monkeypatch):
+async def test_medium3_wechat_proxy_image_hardened(monkeypatch, db_env):
+    _create_user_session(db_env, "alice", "user")
+    alice_token = db_env.db.query(UserSession).filter_by(username="alice").first().token
+
     app = FastAPI()
     app.include_router(wechat_api.router, prefix="/api")
+    _wire_db(monkeypatch, app, db_env)
     client = TestClient(app)
+    headers = {"X-Session-Token": alice_token}
+
+    # 未登录拒绝（P1 全站鉴权补齐）
+    assert client.get("/api/wechat/proxy-image?url=https://mmbiz.qpic.cn/a.png").status_code == 401
 
     # 非微信官方域名直接拒绝
     assert (
-        client.get("/api/wechat/proxy-image?url=https://evil.example.com/a.png").status_code
+        client.get(
+            "/api/wechat/proxy-image?url=https://evil.example.com/a.png",
+            headers=headers,
+        ).status_code
         == 400
     )
 
@@ -1120,7 +1131,7 @@ async def test_medium3_wechat_proxy_image_hardened(monkeypatch):
 
     monkeypatch.setattr(wechat_api, "safe_get_limited", fake_html)
     assert (
-        client.get("/api/wechat/proxy-image?url=https://mmbiz.qpic.cn/a.png").status_code
+        client.get("/api/wechat/proxy-image?url=https://mmbiz.qpic.cn/a.png", headers=headers).status_code
         == 415
     )
 
@@ -1129,7 +1140,7 @@ async def test_medium3_wechat_proxy_image_hardened(monkeypatch):
 
     monkeypatch.setattr(wechat_api, "safe_get_limited", fake_svg)
     assert (
-        client.get("/api/wechat/proxy-image?url=https://mmbiz.qpic.cn/a.svg").status_code
+        client.get("/api/wechat/proxy-image?url=https://mmbiz.qpic.cn/a.svg", headers=headers).status_code
         == 415
     )
 
@@ -1139,7 +1150,7 @@ async def test_medium3_wechat_proxy_image_hardened(monkeypatch):
         return 200, {"content-type": "image/png"}, png_bytes
 
     monkeypatch.setattr(wechat_api, "safe_get_limited", fake_png)
-    r = client.get("/api/wechat/proxy-image?url=https://mmbiz.qpic.cn/a.png")
+    r = client.get("/api/wechat/proxy-image?url=https://mmbiz.qpic.cn/a.png", headers=headers)
     assert r.status_code == 200
     assert r.headers["content-type"].startswith("image/png")
     assert r.headers["x-content-type-options"] == "nosniff"
@@ -1151,7 +1162,7 @@ async def test_medium3_wechat_proxy_image_hardened(monkeypatch):
 
     monkeypatch.setattr(wechat_api, "safe_get_limited", fake_too_large)
     assert (
-        client.get("/api/wechat/proxy-image?url=https://mmbiz.qpic.cn/a.png").status_code
+        client.get("/api/wechat/proxy-image?url=https://mmbiz.qpic.cn/a.png", headers=headers).status_code
         == 413
     )
 

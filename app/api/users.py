@@ -210,6 +210,50 @@ async def get_me(
     )
 
 
+@router.get("/logs", summary="操作日志列表",
+            dependencies=[Depends(require_permission("user:list"))])
+async def list_operation_logs(
+    page: int = Query(1, ge=1),
+    size: int = Query(20, ge=1, le=100),
+    operator: Optional[str] = Query(None, description="按操作人筛选"),
+    action: Optional[str] = Query(None, description="按操作类型筛选"),
+    start_time: Optional[datetime] = Query(None, description="开始时间"),
+    end_time: Optional[datetime] = Query(None, description="结束时间"),
+    db: Session = Depends(get_db),
+):
+    """获取操作日志列表（支持筛选和分页）"""
+    query = db.query(UserOperationLog)
+
+    if operator:
+        query = query.filter(UserOperationLog.operator == operator)
+    if action:
+        query = query.filter(UserOperationLog.action == action)
+    if start_time:
+        query = query.filter(UserOperationLog.created_at >= start_time)
+    if end_time:
+        query = query.filter(UserOperationLog.created_at <= end_time)
+
+    total = query.count()
+
+    offset = (page - 1) * size
+    logs = query.order_by(desc(UserOperationLog.created_at)).offset(offset).limit(size).all()
+
+    items = [
+        OperationLogItem(
+            id=log.id,
+            operator=log.operator,
+            action=log.action,
+            target_user=log.target_user,
+            detail=log.detail,
+            ip_address=log.ip_address,
+            created_at=log.created_at,
+        )
+        for log in logs
+    ]
+
+    return OperationLogListResponse(total=total, items=items)
+
+
 @router.get("/{username}", summary="用户详情",
             dependencies=[Depends(require_permission("user:list"))])
 async def get_user_detail(username: str, db: Session = Depends(get_db)):
@@ -449,50 +493,6 @@ async def batch_update_status(
 
 # ========== 操作日志 ==========
 
-@router.get("/logs", summary="操作日志列表",
-            dependencies=[Depends(require_permission("user:list"))])
-async def list_operation_logs(
-    page: int = Query(1, ge=1),
-    size: int = Query(20, ge=1, le=100),
-    operator: Optional[str] = Query(None, description="按操作人筛选"),
-    action: Optional[str] = Query(None, description="按操作类型筛选"),
-    start_time: Optional[datetime] = Query(None, description="开始时间"),
-    end_time: Optional[datetime] = Query(None, description="结束时间"),
-    db: Session = Depends(get_db),
-):
-    """获取操作日志列表（支持筛选和分页）"""
-    query = db.query(UserOperationLog)
-
-    if operator:
-        query = query.filter(UserOperationLog.operator == operator)
-    if action:
-        query = query.filter(UserOperationLog.action == action)
-    if start_time:
-        query = query.filter(UserOperationLog.created_at >= start_time)
-    if end_time:
-        query = query.filter(UserOperationLog.created_at <= end_time)
-
-    total = query.count()
-
-    offset = (page - 1) * size
-    logs = query.order_by(desc(UserOperationLog.created_at)).offset(offset).limit(size).all()
-
-    items = [
-        OperationLogItem(
-            id=log.id,
-            operator=log.operator,
-            action=log.action,
-            target_user=log.target_user,
-            detail=log.detail,
-            ip_address=log.ip_address,
-            created_at=log.created_at,
-        )
-        for log in logs
-    ]
-
-    return OperationLogListResponse(total=total, items=items)
-
-
 # ========== 权限 & 角色信息（供前端使用）==========
 
 @router.get("/auth/permissions", summary="当前用户权限列表")
@@ -513,7 +513,8 @@ async def get_my_permissions(
     }
 
 
-@router.get("/meta/roles", summary="角色列表（元数据）")
+@router.get("/meta/roles", summary="角色列表（元数据）",
+            dependencies=[Depends(require_permission("user:list"))])
 async def list_roles_meta(
     db: Session = Depends(get_db),
 ):
@@ -530,7 +531,8 @@ async def list_roles_meta(
     ]
 
 
-@router.get("/meta/permissions", summary="权限列表（元数据）")
+@router.get("/meta/permissions", summary="权限列表（元数据）",
+            dependencies=[Depends(require_permission("user:list"))])
 async def list_permissions_meta(
     category: Optional[str] = Query(None, description="按分类筛选"),
     db: Session = Depends(get_db),
