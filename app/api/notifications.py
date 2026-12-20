@@ -17,9 +17,11 @@ RESTful 端点：
 import logging
 from typing import List, Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, validator
 
+from app.api.auth import require_auth
+from app.models import User
 from app.services.notification_service import get_notification_service
 
 logger = logging.getLogger(__name__)
@@ -206,10 +208,34 @@ def _log_to_dict(log) -> dict:
     }
 
 
+def _is_superuser(user: User) -> bool:
+    return getattr(user, "role", None) == "super_admin"
+
+
+def _check_subscription_owner(subscription, user: User) -> None:
+    """校验订阅归属：仅本人或超级管理员可操作。"""
+    if _is_superuser(user):
+        return
+    owner = getattr(subscription, "owner", None)
+    if not owner or owner != user.username:
+        raise HTTPException(status_code=403, detail="无权操作该订阅")
+
+
+async def _get_owned_subscription(service, subscription_id: int, user: User):
+    subscription = await service.get_subscription(subscription_id)
+    if not subscription:
+        raise HTTPException(status_code=404, detail="订阅不存在")
+    _check_subscription_owner(subscription, user)
+    return subscription
+
+
 # ========== API 端点实现 ==========
 
 @router.post("/subscriptions", response_model=dict)
-async def create_subscription(request: CreateSubscriptionRequest):
+async def create_subscription(
+    request: CreateSubscriptionRequest,
+    current_user: User = Depends(require_auth),
+):
     """
     创建新的通知订阅
 
@@ -225,6 +251,9 @@ async def create_subscription(request: CreateSubscriptionRequest):
             data["target_config"] = data["target_config"].dict(exclude_none=True)
         if isinstance(data.get("filter_config"), FilterConfigModel):
             data["filter_config"] = data["filter_config"].dict(exclude_none=True)
+
+        # 强制归属为当前登录用户，禁止伪造 owner
+        data["owner"] = current_user.username
 
         subscription = await service.create_subscription(data)
 
@@ -247,16 +276,19 @@ async def list_subscriptions(
     subscription_type: Optional[str] = Query(None, description="按类型过滤"),
     limit: int = Query(50, ge=1, le=200, description="每页数量"),
     offset: int = Query(0, ge=0, description="偏移量"),
+    current_user: User = Depends(require_auth),
 ):
-    """获取订阅列表"""
+    """获取订阅列表（普通用户仅返回本人订阅）"""
     service = get_notification_service()
 
     try:
+        owner = None if _is_superuser(current_user) else current_user.username
         subscriptions, total = await service.list_subscriptions(
             is_active=is_active,
             subscription_type=subscription_type,
             limit=limit,
             offset=offset,
+            owner=owner,
         )
 
         return {
@@ -273,14 +305,15 @@ async def list_subscriptions(
 
 
 @router.get("/subscriptions/{subscription_id}", response_model=dict)
-async def get_subscription(subscription_id: int):
+async def get_subscription(
+    subscription_id: int,
+    current_user: User = Depends(require_auth),
+):
     """获取单个订阅详情"""
     service = get_notification_service()
 
     try:
-        subscription = await service.get_subscription(subscription_id)
-        if not subscription:
-            raise HTTPException(status_code=404, detail="订阅不存在")
+        subscription = await _get_owned_subscription(service, subscription_id, current_user)
 
         return {
             "success": True,
@@ -295,12 +328,20 @@ async def get_subscription(subscription_id: int):
 
 
 @router.put("/subscriptions/{subscription_id}", response_model=dict)
-async def update_subscription(subscription_id: int, request: UpdateSubscriptionRequest):
+async def update_subscription(
+    subscription_id: int,
+    request: UpdateSubscriptionRequest,
+    current_user: User = Depends(require_auth),
+):
     """更新订阅配置"""
     service = get_notification_service()
 
     try:
+        await _get_owned_subscription(service, subscription_id, current_user)
+
         data = request.dict(exclude_unset=True)
+        # 不允许通过更新接口篡改归属
+        data.pop("owner", None)
 
         # 转换嵌套模型
         if isinstance(data.get("target_config"), TargetConfigModel):
@@ -328,11 +369,15 @@ async def update_subscription(subscription_id: int, request: UpdateSubscriptionR
 
 
 @router.delete("/subscriptions/{subscription_id}", response_model=dict)
-async def delete_subscription(subscription_id: int):
+async def delete_subscription(
+    subscription_id: int,
+    current_user: User = Depends(require_auth),
+):
     """删除订阅"""
     service = get_notification_service()
 
     try:
+        await _get_owned_subscription(service, subscription_id, current_user)
         success = await service.delete_subscription(subscription_id)
         if not success:
             raise HTTPException(status_code=404, detail="订阅不存在")
@@ -350,11 +395,15 @@ async def delete_subscription(subscription_id: int):
 
 
 @router.post("/subscriptions/{subscription_id}/trigger", response_model=dict)
-async def trigger_subscription(subscription_id: int):
+async def trigger_subscription(
+    subscription_id: int,
+    current_user: User = Depends(require_auth),
+):
     """手动触发订阅（发送通知）"""
     service = get_notification_service()
 
     try:
+        await _get_owned_subscription(service, subscription_id, current_user)
         log = await service.trigger_subscription(subscription_id)
 
         return {
@@ -363,6 +412,8 @@ async def trigger_subscription(subscription_id: int):
             "message": "通知已发送" if log.status == "sent" else f"通知发送失败: {log.error_message}",
         }
 
+    except HTTPException:
+        raise
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
@@ -371,11 +422,15 @@ async def trigger_subscription(subscription_id: int):
 
 
 @router.post("/subscriptions/{subscription_id}/test", response_model=dict)
-async def test_subscription(subscription_id: int):
+async def test_subscription(
+    subscription_id: int,
+    current_user: User = Depends(require_auth),
+):
     """测试订阅发送（使用模拟数据）"""
     service = get_notification_service()
 
     try:
+        await _get_owned_subscription(service, subscription_id, current_user)
         result = await service.test_subscription(subscription_id)
 
         return {
@@ -383,6 +438,8 @@ async def test_subscription(subscription_id: int):
             "message": "测试发送完成",
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"测试订阅失败: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
@@ -394,16 +451,19 @@ async def get_notification_logs(
     status: Optional[str] = Query(None, description="按状态过滤: pending/sent/failed"),
     limit: int = Query(50, ge=1, le=200, description="每页数量"),
     offset: int = Query(0, ge=0, description="偏移量"),
+    current_user: User = Depends(require_auth),
 ):
-    """获取通知日志列表"""
+    """获取通知日志列表（普通用户仅返回本人订阅日志）"""
     service = get_notification_service()
 
     try:
+        owner = None if _is_superuser(current_user) else current_user.username
         logs, total = await service.get_notification_logs(
             subscription_id=subscription_id,
             status=status,
             limit=limit,
             offset=offset,
+            owner=owner,
         )
 
         return {
@@ -420,7 +480,9 @@ async def get_notification_logs(
 
 
 @router.get("/stats", response_model=dict)
-async def get_notification_stats():
+async def get_notification_stats(
+    current_user: User = Depends(require_auth),
+):
     """获取通知服务统计信息"""
     service = get_notification_service()
 
@@ -437,7 +499,9 @@ async def get_notification_stats():
 
 
 @router.get("/templates", response_model=dict)
-async def get_notification_templates():
+async def get_notification_templates(
+    current_user: User = Depends(require_auth),
+):
     """获取可用的通知模板列表"""
     service = get_notification_service()
 

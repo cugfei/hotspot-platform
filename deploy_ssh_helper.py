@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-SSH/SCP 辅助脚本 —— 基于 paramiko 实现密码认证的 SSH 操作
+SSH/SCP 辅助脚本 —— 基于 paramiko 实现 SSH 操作
+认证方式（不再接受硬编码密码）:
+  - SSH 密钥 / ssh-agent（默认，或通过 --key / DEPLOY_SSH_KEY 指定私钥）
+  - 密码：通过 --password 或环境变量 DEPLOY_SSH_PASSWORD 提供
 用法:
-  python deploy_ssh_helper.py upload <local_file> <remote_path> --host <ip> --user <user> --password <pwd> [--port 22]
-  python deploy_ssh_helper.py exec <command>              --host <ip> --user <user> --password <pwd> [--port 22]
-  python deploy_ssh_helper.py test                       --host <ip> --user <user> --password <pwd> [--port 22]
+  python deploy_ssh_helper.py upload <local_file> <remote_path> --host <ip> --user <user> [--password <pwd> | --key <keyfile>] [--port 22]
+  python deploy_ssh_helper.py exec <command>              --host <ip> --user <user> [--password <pwd> | --key <keyfile>] [--port 22]
+  python deploy_ssh_helper.py test                       --host <ip> --user <user> [--password <pwd> | --key <keyfile>] [--port 22]
 """
 
 from __future__ import annotations
@@ -27,23 +30,35 @@ except ImportError:
 # 工具函数
 # ──────────────────────────────────────────────
 
-def _create_ssh_client(host: str, user: str, password: str, port: int = 22, timeout: int = 30) -> paramiko.SSHClient:
-    """创建并连接 SSH 客户端"""
+def _create_ssh_client(
+    host: str,
+    user: str,
+    password: str = None,
+    port: int = 22,
+    timeout: int = 30,
+    key_filename: str = None,
+) -> paramiko.SSHClient:
+    """创建并连接 SSH 客户端（支持密码或 SSH 密钥认证，不硬编码凭据）"""
     client = paramiko.SSHClient()
     client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    connect_kwargs = dict(
+        hostname=host,
+        port=port,
+        username=user,
+        timeout=timeout,
+    )
+    if password:
+        connect_kwargs.update(password=password, look_for_keys=False, allow_agent=False)
+    elif key_filename:
+        connect_kwargs.update(key_filename=key_filename, look_for_keys=False, allow_agent=False)
+    else:
+        # 未提供密码时使用 SSH 密钥 / ssh-agent 认证
+        connect_kwargs.update(look_for_keys=True, allow_agent=True)
     try:
-        client.connect(
-            hostname=host,
-            port=port,
-            username=user,
-            password=password,
-            timeout=timeout,
-            look_for_keys=False,
-            allow_agent=False,
-        )
+        client.connect(**connect_kwargs)
         print(f"[SSH] Connected {user}@{host}:{port}")
     except paramiko.AuthenticationException:
-        print(f"[ERROR] SSH 认证失败 — 用户名或密码错误 ({user}@{host})")
+        print(f"[ERROR] SSH 认证失败 — 请检查 SSH 密钥或 DEPLOY_SSH_PASSWORD 环境变量 ({user}@{host})")
         sys.exit(11)
     except Exception as e:
         print(f"[ERROR] SSH 连接失败: {e}")
@@ -90,7 +105,7 @@ def cmd_upload(args: argparse.Namespace) -> int:
     print(f"[UPLOAD] 目标路径: {args.remote_path}")
     print()
 
-    client = _create_ssh_client(args.host, args.user, args.password, args.port)
+    client = _create_ssh_client(args.host, args.user, args.password, args.port, key_filename=args.key)
 
     try:
         sftp = client.open_sftp()
@@ -119,7 +134,7 @@ def cmd_exec(args: argparse.Namespace) -> int:
     print(f"[EXEC] 远程命令: {args.command}")
     print()
 
-    client = _create_ssh_client(args.host, args.user, args.password, args.port)
+    client = _create_ssh_client(args.host, args.user, args.password, args.port, key_filename=args.key)
 
     try:
         stdin, stdout, stderr = client.exec_command(args.command, get_pty=True)
@@ -153,7 +168,7 @@ def cmd_test(args: argparse.Namespace) -> int:
     """测试 SSH 连接"""
     print("[TEST] 测试 SSH 连接...")
     try:
-        client = _create_ssh_client(args.host, args.user, args.password, args.port)
+        client = _create_ssh_client(args.host, args.user, args.password, args.port, key_filename=args.key)
 
         # 获取系统信息
         stdin, stdout, stderr = client.exec_command("uname -a && echo '---' && cat /etc/os-release | head -3 && echo '---' && df -h / | tail -1 && echo '---' && free -h | head -2")
@@ -180,7 +195,8 @@ def main() -> int:
     parser.add_argument("--host", default="192.168.12.71", help="目标主机 IP (默认: 192.168.12.71)")
     parser.add_argument("--port", type=int, default=22, help="SSH 端口 (默认: 22)")
     parser.add_argument("--user", default="ceshi", help="SSH 用户名 (默认: ceshi)")
-    parser.add_argument("--password", default="Admin@123", help="SSH 密码")
+    parser.add_argument("--password", default=None, help="SSH 密码（建议使用环境变量 DEPLOY_SSH_PASSWORD）")
+    parser.add_argument("--key", default=None, help="SSH 私钥文件路径（建议使用环境变量 DEPLOY_SSH_KEY）")
 
     subparsers = parser.add_subparsers(dest="action", help="操作类型")
 
@@ -197,6 +213,10 @@ def main() -> int:
     subparsers.add_parser("test", help="测试 SSH 连接")
 
     args = parser.parse_args()
+
+    # 凭据仅来自显式参数或环境变量 / SSH 密钥，绝不回退硬编码密码
+    args.password = args.password or os.environ.get("DEPLOY_SSH_PASSWORD") or None
+    args.key = args.key or os.environ.get("DEPLOY_SSH_KEY") or None
 
     if args.action == "upload":
         return cmd_upload(args)

@@ -10,7 +10,7 @@ import os
 import httpx
 from typing import Any, Dict, List, Optional
 from datetime import datetime
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 from fastapi import APIRouter, HTTPException, Query, Response, Body, Request, Header, Depends, status
 from sqlalchemy.orm import Session
 from app.core.database import get_db
@@ -1147,12 +1147,49 @@ def _wemp_files_base() -> str:
     return base
 
 
+# 允许代理的 we-mp-rss 本地静态目录（白名单）
+_ALLOWED_WEMP_FILE_DIRS = ("avatars",)
+
+
+def _validate_wemp_file_path(path: str) -> str:
+    """规范化并校验 we-mp-rss 静态文件相对路径，防止路径穿越。"""
+    import posixpath
+
+    raw = unquote(path or "")
+    if not raw or "\x00" in raw or "\\" in raw:
+        raise ValueError("非法的文件路径")
+    if raw.startswith("/"):
+        raise ValueError("禁止绝对路径")
+
+    # 拒绝任何 .. / . 路径段（含 URL 编码解码后的形式）
+    raw_parts = raw.split("/")
+    if any(part in (".", "..") for part in raw_parts):
+        raise ValueError("禁止路径穿越")
+
+    parts = [part for part in raw_parts if part != ""]
+    if not parts:
+        raise ValueError("非法的文件路径")
+    if parts[0] not in _ALLOWED_WEMP_FILE_DIRS:
+        raise ValueError("不允许访问该目录")
+
+    normalized = "/".join(parts)
+    norm = posixpath.normpath(normalized)
+    if norm != normalized or norm.startswith("../") or norm.startswith("/"):
+        raise ValueError("非法的文件路径")
+    return normalized
+
+
 @router.get("/wechat/files/{path:path}")
 async def proxy_wemp_files(path: str, request: Request):
     """同源代理 we-mp-rss 的本地静态文件（头像 / 封面等）。"""
-    target = f"{_wemp_files_base()}/files/{path}"
     try:
-        async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
+        safe_path = _validate_wemp_file_path(path)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    target = f"{_wemp_files_base()}/files/{safe_path}"
+    try:
+        async with httpx.AsyncClient(timeout=30, follow_redirects=False) as client:
             upstream = await client.get(
                 target,
                 headers={"host": _wemp_files_base().split("://")[-1]},

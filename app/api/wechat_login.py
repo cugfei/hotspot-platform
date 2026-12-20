@@ -58,10 +58,12 @@ def _user_info(user: User) -> dict:
 
 @router.post("/qr/prepare")
 async def prepare_qr(body: PrepareRequest, request: Request):
-    """申请一个扫码二维码（真实模式返回微信扫码URL；mock 模式返回模拟扫码URL）。"""
+    """申请一个扫码二维码（真实模式返回微信扫码URL；mock 模式需显式开启环境变量）。"""
     try:
         data = svc.prepare_qr(body.remember_me, str(request.base_url))
         return {"success": True, "data": data}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:  # noqa: BLE001
         logger.exception("prepare_qr 失败")
         raise HTTPException(status_code=500, detail=str(e))
@@ -74,9 +76,11 @@ async def qr_status(ticket: str):
 
 @router.get("/qr/mock-scan")
 async def mock_scan_get(ticket: str, response: Response):
-    """模拟扫码（GET，便于二维码被真实扫描/直接访问）。"""
+    """模拟扫码（GET，便于二维码被真实扫描/直接访问；仅开发环境显式开启时可用）。"""
     result = svc.mock_scan(ticket)
     if not result.get("ok"):
+        if result.get("reason") in ("mock_disabled", "real_mode_disabled"):
+            raise HTTPException(status_code=403, detail="mock 扫码模式未开启")
         return HTMLResponse(
             "<html><body style='font-family:sans-serif'>"
             "<h3>二维码已失效，请刷新后重试</h3></body></html>"
@@ -91,6 +95,8 @@ async def mock_scan_get(ticket: str, response: Response):
 async def mock_scan_post(ticket: str):
     result = svc.mock_scan(ticket)
     if not result.get("ok"):
+        if result.get("reason") in ("mock_disabled", "real_mode_disabled"):
+            raise HTTPException(status_code=403, detail="mock 扫码模式未开启")
         raise HTTPException(status_code=400, detail="二维码已失效")
     return {"success": True}
 
@@ -130,6 +136,8 @@ async def finalize_login(ticket: str, request: Request, db: Session = Depends(ge
     s = svc.QR_SESSIONS.get(ticket)
     if not s or s["status"] != "authorized" or not s.get("openid"):
         raise HTTPException(status_code=400, detail="登录未完成或已过期")
+    if s.get("mode") == "mock" and not svc._mock_mode_enabled():
+        raise HTTPException(status_code=403, detail="mock 扫码模式未开启")
 
     ip = request.client.host if request.client else None
     try:

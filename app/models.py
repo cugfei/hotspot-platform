@@ -384,6 +384,7 @@ class Subscription(Base):
     id = Column(Integer, primary_key=True, autoincrement=True, comment="订阅ID")
     name = Column(String(256), nullable=False, comment="订阅名称")
     description = Column(Text, nullable=True, comment="订阅描述")
+    owner = Column(String(50), nullable=True, index=True, comment="订阅所属用户名")
 
     # 订阅类型和目标配置
     subscription_type = Column(
@@ -649,6 +650,11 @@ def get_engine():
         _engine = _get_engine_with_pool()
         # 创建所有表
         Base.metadata.create_all(_engine)
+        # 老库增量字段迁移
+        try:
+            migrate_subscription_owner_column(_engine)
+        except Exception:
+            pass
     return _engine
 
 
@@ -1112,6 +1118,28 @@ def migrate_user_wechat_columns(engine):
         print("[migrate] users 表已确保 casdoor_sub 唯一索引")
     except Exception as e:  # noqa: BLE001
         print(f"[migrate] 创建 casdoor_sub 唯一索引失败: {e}")
+
+
+def migrate_subscription_owner_column(engine):
+    """为已存在的 subscriptions 表增量添加 owner 字段（老库平滑升级）。"""
+    from sqlalchemy import inspect, text
+
+    try:
+        inspector = inspect(engine)
+        if "subscriptions" not in inspector.get_table_names():
+            return
+        existing = {c["name"] for c in inspector.get_columns("subscriptions")}
+    except Exception:
+        return
+
+    if "owner" in existing:
+        return
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE subscriptions ADD COLUMN owner VARCHAR(50)"))
+        print("[migrate] subscriptions 表已添加字段 owner")
+    except Exception as e:  # noqa: BLE001
+        print(f"[migrate] 添加 subscriptions.owner 失败: {e}")
 
 
 class LoginLog(Base):

@@ -1,7 +1,7 @@
 # ============================================
 # 完整项目部署脚本 - Ubuntu虚拟机部署
 # 目标服务器: 192.168.12.71
-# 用户: ceshi (密码: Admin@123)
+# 认证: SSH 密钥，或通过环境变量 DEPLOY_SSH_PASSWORD 提供密码
 # ============================================
 
 [CmdletBinding()]
@@ -16,7 +16,7 @@ $PackageName = "trendradar_full_$(Get-Date -Format 'yyyyMMdd_HHmmss').tar.gz"
 $PackagePath = Join-Path $env:TEMP $PackageName
 $ServerIP = "192.168.12.71"
 $ServerUser = "ceshi"
-$ServerPassword = "Admin@123"
+$ServerPassword = $env:DEPLOY_SSH_PASSWORD
 $TargetDir = "/home/ceshi/trendradar_project"
 $LogFile = Join-Path $PSScriptRoot "deploy_log_$(Get-Date -Format 'yyyyMMdd_HHmmss').txt"
 
@@ -165,7 +165,7 @@ function Upload-Package {
         Write-Host ""
         Write-Host "方法2 - 使用 WinSCP (如果已安装):" -ForegroundColor Yellow
         Write-Host "  1. 打开 WinSCP" -ForegroundColor Cyan
-        Write-Host "  2. 连接到 ${ServerIP} (用户: ${ServerUser}, 密码: ${ServerPassword})" -ForegroundColor Cyan
+        Write-Host "  2. 连接到 ${ServerIP} (用户: ${ServerUser}，使用 SSH 密钥或 DEPLOY_SSH_PASSWORD)" -ForegroundColor Cyan
         Write-Host "  3. 上传文件: $PackagePath" -ForegroundColor Cyan
         Write-Host "  4. 目标目录: /home/$ServerUser/" -ForegroundColor Cyan
         Write-Host ""
@@ -315,7 +315,7 @@ echo ""
         )
         
         # 这里需要用户手动输入密码，或使用 sshpass/plink
-        Write-Log "请手动执行以下命令 (需要输入密码: $ServerPassword):" "WARN"
+        Write-Log "请手动执行以下命令 (使用 SSH 密钥或输入密码):" "WARN"
         Write-Host ""
         Write-Host "方法1 - SSH 执行:" -ForegroundColor Yellow
         Write-Host "  type `"$remoteScriptPath`" | ssh $ServerUser@$ServerIP bash -s" -ForegroundColor Cyan

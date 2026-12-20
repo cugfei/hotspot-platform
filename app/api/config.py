@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 from datetime import datetime
 from pathlib import Path
@@ -8,6 +9,7 @@ import yaml
 from fastapi import APIRouter, HTTPException, Query, Request, Depends
 
 from app.core.permission import require_superuser
+from app.core.redaction import mask_sensitive_data
 from app.core.agent_config import (
     clear_agent_config_cache,
     get_agent_name,
@@ -21,6 +23,8 @@ from app.core.agent_config import (
 from app.core.ai_config import clear_ai_config_cache
 
 router = APIRouter(prefix="/config", tags=["系统配置"])
+
+_BACKUP_FILENAME_RE = re.compile(r"^config_\d{8}_\d{6}\.yaml\.bak$")
 
 
 async def _require_superuser_403(request: Request):
@@ -60,9 +64,9 @@ def _get_backup_dir() -> Path:
     return backup_dir
 
 
-@router.get("")
+@router.get("", dependencies=[Depends(require_superuser())])
 async def get_config():
-    """读取完整 config.yaml 内容"""
+    """读取完整 config.yaml 内容（仅超级管理员，密钥字段已脱敏）"""
     try:
         config_path = _get_config_path()
         if not config_path.exists():
@@ -72,13 +76,20 @@ async def get_config():
             content = f.read()
 
         config = yaml.safe_load(content) or {}
+        masked_config = mask_sensitive_data(config)
+        masked_raw = yaml.safe_dump(
+            masked_config,
+            allow_unicode=True,
+            default_flow_style=False,
+            sort_keys=False,
+        )
 
         return {
             "success": True,
             "data": {
-                "raw": content,
-                "parsed": config,
-                "modules": list(config.keys()),
+                "raw": masked_raw,
+                "parsed": masked_config,
+                "modules": list(masked_config.keys()),
                 "modified_time": datetime.fromtimestamp(
                     config_path.stat().st_mtime
                 ).isoformat(),
@@ -90,17 +101,13 @@ async def get_config():
         raise HTTPException(status_code=500, detail=f"读取配置失败: {str(e)}")
 
 
-@router.get("/module")
+@router.get("/module", dependencies=[Depends(require_superuser())])
 async def get_config_module(
     module: str = Query(..., description="模块名称，如 platforms/rss/schedule/ai/agent 等"),
     request: Request = None,
 ):
-    """读取指定模块的配置（agent 模块含敏感提示词，仅超级管理员可读）"""
+    """读取指定模块的配置（仅超级管理员可读，密钥字段已脱敏）"""
     try:
-        # agent 模块包含 system_prompt / writing_guide 等内部提示词，仅限超级管理员
-        if module == "agent":
-            await _require_superuser_403(request)
-
         config_path = _get_config_path()
         with open(config_path, 'r', encoding='utf-8') as f:
             config = yaml.safe_load(f) or {}
@@ -111,7 +118,8 @@ async def get_config_module(
                 detail=f"模块 '{module}' 不存在，可用模块: {list(config.keys())}"
             )
 
-        return {"success": True, "data": { "module": module, "value": config[module] }}
+        value = mask_sensitive_data(config[module])
+        return {"success": True, "data": { "module": module, "value": value }}
     except HTTPException:
         raise
     except Exception as e:
@@ -194,7 +202,7 @@ async def update_config_module(
         raise HTTPException(status_code=500, detail=f"更新模块失败: {str(e)}")
 
 
-@router.put("")
+@router.put("", dependencies=[Depends(require_superuser())])
 async def save_config(
     content: Optional[str] = None,
     parsed: Optional[Dict[str, Any]] = None,
@@ -246,7 +254,7 @@ async def save_config(
         raise HTTPException(status_code=500, detail=f"保存配置失败: {str(e)}")
 
 
-@router.get("/backups")
+@router.get("/backups", dependencies=[Depends(require_superuser())])
 async def list_backups():
     """列出配置备份文件"""
     try:
@@ -264,15 +272,20 @@ async def list_backups():
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/restore")
+@router.post("/restore", dependencies=[Depends(require_superuser())])
 async def restore_backup(filename: str = Query(..., description="备份文件名")):
-    """从备份恢复配置"""
+    """从备份恢复配置（仅超级管理员；严格校验备份文件名与目录边界）"""
     try:
-        backup_dir = _get_backup_dir()
-        config_path = _get_config_path()
-        backup_path = backup_dir / filename
+        if not isinstance(filename, str) or not _BACKUP_FILENAME_RE.fullmatch(filename):
+            raise HTTPException(status_code=400, detail="非法的备份文件名")
 
-        if not backup_path.exists():
+        backup_dir = _get_backup_dir().resolve()
+        config_path = _get_config_path()
+        backup_path = (backup_dir / filename).resolve()
+        if not backup_path.is_relative_to(backup_dir):
+            raise HTTPException(status_code=400, detail="非法的备份文件路径")
+
+        if not backup_path.exists() or not backup_path.is_file():
             raise HTTPException(status_code=404, detail=f"备份文件不存在: {filename}")
 
         shutil.copy2(backup_path, config_path)
@@ -419,7 +432,7 @@ async def get_config_schema():
                 {"key": "enabled", "label": "启用微信登录", "type": "switch",
                  "description": "关闭时前端不显示微信登录入口；开启且填写 AppID 后走真实扫码"},
                 {"key": "mock_mode", "label": "Mock 模式(免 AppID 联调)", "type": "switch",
-                 "description": "无微信资质时开启，使用模拟扫码，流程与真实一致"},
+                 "description": "默认关闭；仅开发环境显式设置 WECHAT_LOGIN_MOCK_MODE=true 时生效"},
                 {"key": "appid", "label": "微信开放平台 AppID", "type": "input"},
                 {"key": "secret", "label": "AppSecret", "type": "password"},
                 {"key": "redirect_uri", "label": "回调地址", "type": "input",

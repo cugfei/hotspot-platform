@@ -9,7 +9,7 @@ param(
     
     [string]$ServerIP = "192.168.12.71",
     [string]$ServerUser = "ceshi",
-    [string]$ServerPassword = "Admin@123",
+    [string]$ServerPassword = $env:DEPLOY_SSH_PASSWORD,
     [string]$TargetDir = "/home/ceshi"
 )
 
@@ -82,11 +82,11 @@ switch ($choice) {
     "1" {
         Write-Host ""
         Write-Log "使用 SCP 上传..." "INFO"
-        Write-Host "执行以下命令 (需要手动输入密码: $ServerPassword):" -ForegroundColor Yellow
+        Write-Host "执行以下命令 (使用 SSH 密钥或手动输入密码):" -ForegroundColor Yellow
         Write-Host ""
         Write-Host "  scp `"$PackagePath`" $ServerUser@${ServerIP}:$TargetDir/" -ForegroundColor Cyan
         Write-Host ""
-        Write-Host "提示: 如果提示输入密码，请输入: $ServerPassword" -ForegroundColor Gray
+        Write-Host "提示: 密码请通过环境变量 DEPLOY_SSH_PASSWORD 提供，或提前配置 SSH 密钥" -ForegroundColor Gray
         Write-Host ""
         
         $confirm = Read-Host "是否现在执行? (Y/N)"
@@ -117,7 +117,7 @@ switch ($choice) {
         Write-Host "     - 协议: SFTP" -ForegroundColor Gray
         Write-Host "     - 主机名: $ServerIP" -ForegroundColor Gray
         Write-Host "     - 用户名: $ServerUser" -ForegroundColor Gray
-        Write-Host "     - 密码: $ServerPassword" -ForegroundColor Gray
+        Write-Host "     - 认证: 使用 SSH 密钥，或环境变量 DEPLOY_SSH_PASSWORD" -ForegroundColor Gray
         Write-Host "  3. 连接成功后，上传文件:" -ForegroundColor Cyan
         Write-Host "     - 本地文件: $PackagePath" -ForegroundColor Gray
         Write-Host "     - 远程目录: $TargetDir/" -ForegroundColor Gray
@@ -140,12 +140,18 @@ switch ($choice) {
         Write-Host ""
         Write-Log "使用 pscp 上传..." "INFO"
         
-        $process = Start-Process -FilePath "pscp.exe" -ArgumentList @(
-            "-pw", $ServerPassword,
+        $pscpArgs = @()
+        if ($ServerPassword) {
+            $pscpArgs += @("-pw", $ServerPassword)
+        } elseif ($env:DEPLOY_SSH_KEY) {
+            $pscpArgs += @("-i", $env:DEPLOY_SSH_KEY)
+        }
+        $pscpArgs += @(
             "-r",
             "`"$PackagePath`"",
             "$ServerUser@${ServerIP}:$TargetDir/"
-        ) -Wait -PassThru -NoNewWindow
+        )
+        $process = Start-Process -FilePath "pscp.exe" -ArgumentList $pscpArgs -Wait -PassThru -NoNewWindow
         
         if ($process.ExitCode -eq 0) {
             Write-Log "✓ 上传成功!" "SUCCESS"

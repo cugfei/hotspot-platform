@@ -22,38 +22,25 @@ security = HTTPBearer(auto_error=False)
 
 def _extract_username_from_request(request: Request) -> Optional[str]:
     """
-    从请求中提取用户名（多种来源，按优先级）
+    从请求中提取用户名。
 
-    优先级：
-    1. X-Session-Token（独立认证体系的 session token）
-    2. X-Username 自定义 Header（前端通过 axios 拦截器注入）
-    3. Cookie 中的用户信息
+    仅接受服务端 Session Token（X-Session-Token）并校验其对应的 UserSession；
+    彻底移除可伪造的 X-Username 请求头与未签名的 trendradar_user Cookie 回退。
 
     Returns:
         用户名或 None
     """
-    # 方式1：X-Session-Token（独立认证体系）
     session_token = request.headers.get("X-Session-Token")
-    if session_token and session_token.strip():
-        # 通过 auth 模块的 session store 验证
-        try:
-            from app.api.auth import get_current_user_from_token
-            user = get_current_user_from_token(session_token.strip())
-            if user:
-                return user.username
-        except Exception:
-            pass  # token 无效，尝试其他方式
+    if not session_token or not session_token.strip():
+        return None
 
-    # 方式2：X-Username Header
-    username = request.headers.get("X-Username")
-    if username and username.strip():
-        return username.strip()
-
-    # 方式3：Cookie 中的用户信息
-    username_cookie = request.cookies.get("trendradar_user")
-    if username_cookie and username_cookie.strip():
-        return username_cookie.strip()
-
+    try:
+        from app.api.auth import get_current_user_from_token
+        user = get_current_user_from_token(session_token.strip())
+        if user and getattr(user, "is_active", False):
+            return user.username
+    except Exception:
+        pass
     return None
 
 
@@ -87,7 +74,13 @@ async def get_current_user(
     db = next(get_db())
     try:
         local_user = db.query(User).filter_by(username=username).first()
-        if local_user and local_user.is_active:
+        if local_user:
+            if not local_user.is_active:
+                raise HTTPException(
+                    status_code=401,
+                    detail="账号已被禁用或登录已过期",
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
             return {
                 "username": username,
                 "role": local_user.role,
@@ -95,7 +88,7 @@ async def get_current_user(
     finally:
         db.close()
 
-    # 回退到 SSO 服务
+    # 回退到 SSO 服务（Token 已在 _extract_username_from_request 中完成服务端校验）
     sso = get_sso_service()
     user_info = sso.get_current_user_info(username)
 
@@ -124,10 +117,22 @@ async def get_current_user_role(
         角色标识: "super_admin" | "user"
     """
     from app.services.sso_service import get_sso_service, DEFAULT_ROLE
+    from app.models import User, get_db
 
     username = _extract_username_from_request(request)
     if not username:
         return None  # 未登录时返回 None，由调用方决定处理方式
+
+    # 优先以本地 User 表的角色为准
+    db = next(get_db())
+    try:
+        local_user = db.query(User).filter_by(username=username).first()
+        if local_user:
+            if not local_user.is_active:
+                return None
+            return local_user.role
+    finally:
+        db.close()
 
     sso = get_sso_service()
     return sso.get_current_user_role(username)
@@ -213,7 +218,7 @@ def require_permission(permission_id: str):
         from app.services.sso_service import get_sso_service, DEFAULT_ROLE
         from app.models import User, get_db
 
-        # 1. 提取用户名
+        # 1. 提取用户名（仅接受服务端 Session Token）
         username = _extract_username_from_request(request)
         if not username:
             raise HTTPException(
@@ -226,6 +231,12 @@ def require_permission(permission_id: str):
         db = next(get_db())
         try:
             local_user = db.query(User).filter_by(username=username).first()
+            if local_user and not local_user.is_active:
+                raise HTTPException(
+                    status_code=401,
+                    detail="账号已被禁用或登录已过期",
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
             if local_user and local_user.is_active:
                 role = local_user.role
                 # 超级管理员放行所有请求
@@ -309,15 +320,27 @@ def require_superuser():
 
     async def _check_superadmin(request: Request) -> Dict[str, Any]:
         from app.services.sso_service import get_sso_service
+        from app.models import User, get_db
 
         username = _extract_username_from_request(request)
         if not username:
             raise HTTPException(status_code=401, detail="未登录")
 
-        sso = get_sso_service()
-        # 角色判定改用带 DB 兜底的 get_current_user_role（优先缓存、未命中查 UserRole 表），
-        # 不再依赖仅查内存 token 缓存的 get_current_user_info（后端重启/未走 sso 流程时缓存为空 -> 401/403）。
-        role = sso.get_current_user_role(username)
+        role = None
+        db = next(get_db())
+        try:
+            local_user = db.query(User).filter_by(username=username).first()
+            if local_user:
+                if not local_user.is_active:
+                    raise HTTPException(status_code=401, detail="账号已被禁用或登录已过期")
+                role = local_user.role
+        finally:
+            db.close()
+
+        if role is None:
+            sso = get_sso_service()
+            role = sso.get_current_user_role(username)
+
         if not role or role != "super_admin":
             logger.warning(f"[RBAC] 非管理员拒绝: 用户={username}, 角色={role}")
             raise HTTPException(

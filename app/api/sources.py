@@ -24,6 +24,8 @@ from app.models import (
     init_default_hotspot_sources,
 )
 from app.integrations import get_wemp_client, is_wemp_running
+from app.core.permission import require_superuser
+from app.core.redaction import mask_sensitive_data
 
 router = APIRouter()
 
@@ -498,14 +500,14 @@ async def retry_platform(platform_id: str, request: PlatformRetryRequest = Platf
         raise HTTPException(status_code=500, detail=f"触发重试失败: {e}")
 
 
-@router.get("/config-yaml")
+@router.get("/config-yaml", dependencies=[Depends(require_superuser())])
 async def get_config_yaml():
-    """获取完整的 config.yaml 配置内容（用于前端展示）"""
+    """获取完整的 config.yaml 配置内容（仅超级管理员，密钥字段已脱敏）"""
     try:
         config = load_config_yaml()
         return {
             "success": True,
-            "data": config
+            "data": mask_sensitive_data(config)
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"读取配置文件失败: {str(e)}")

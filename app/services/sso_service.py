@@ -28,14 +28,24 @@ class SSOService:
     """SSO 单点登录服务"""
 
     def __init__(self):
-        # SSO 密钥（用于签名验证，生产环境通过环境变量 WEMP_SSO_SECRET 覆盖默认开发密钥）
-        # pi-lens-ignore: generic-api-key
-        self.sso_secret = os.environ.get("WEMP_SSO_SECRET", "trendradar-wemp-sso-secret-2026")
+        # SSO 密钥：必须通过环境变量 WEMP_SSO_SECRET 显式配置，绝不回退硬编码默认值。
+        # 未配置时拒绝签发/验签 SSO 参数。
+        self.sso_secret = (os.environ.get("WEMP_SSO_SECRET") or "").strip()
 
         # Token 缓存（生产环境应使用 Redis）
         # 结构: {username: {access_token, token_type, expires_in, wemp_url, login_time,
         #                    expires_at, role, permissions}}  -- RBAC 扩展
         self._token_cache = {}
+
+    def _require_secret(self) -> str:
+        """返回 SSO 签名密钥；未配置时明确报错。"""
+        secret = (os.environ.get("WEMP_SSO_SECRET") or "").strip() or self.sso_secret
+        if not secret:
+            raise RuntimeError(
+                "WEMP_SSO_SECRET 未配置，无法签发或校验 SSO 链接。"
+                "请在环境变量 / .env 中设置高强度随机密钥。"
+            )
+        return secret
 
     def _wemp_base_url(self) -> str:
         """服务端内部调用 we-mp-rss 的地址（读取 WEMP_RSS_BASE_URL，默认 127.0.0.1:8001）。"""
@@ -211,11 +221,12 @@ class SSOService:
         if not cached:
             return f"{self._wemp_public_base()}{target_path}?sso_error=no_cached_token"
 
+        secret = self._require_secret()
         access_token = cached["access_token"]
 
         # 生成签名（防止篡改）
         timestamp = int(datetime.now().timestamp())
-        sign_str = f"{username}:{access_token}:{timestamp}:{self.sso_secret}"
+        sign_str = f"{username}:{access_token}:{timestamp}:{secret}"
         signature = hashlib.sha256(sign_str.encode()).hexdigest()
 
         # 构建参数
@@ -252,8 +263,9 @@ class SSOService:
                 logger.warning(f"SSO 参数已过期: 时间差 {abs(now - timestamp)} 秒")
                 return False
 
-            # 验证签名
-            sign_str = f"{sso_user}:{sso_token}:{sso_time}:{self.sso_secret}"
+            # 验证签名（未配置密钥时 _require_secret 抛错 -> 返回 False 拒绝验签）
+            secret = self._require_secret()
+            sign_str = f"{sso_user}:{sso_token}:{sso_time}:{secret}"
             expected_sign = hashlib.sha256(sign_str.encode()).hexdigest()
 
             if sso_sign != expected_sign:

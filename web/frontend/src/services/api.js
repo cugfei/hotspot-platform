@@ -6,26 +6,12 @@ const api = axios.create({
   timeout: 30000,
 });
 
-// 请求拦截器：自动注入认证信息（X-Session-Token + X-Username）
+// 请求拦截器：仅注入服务端校验的 Session Token
 api.interceptors.request.use(
   (config) => {
-    // 注入 Session Token（独立认证体系）
     const savedToken = localStorage.getItem('trendradar_token');
     if (savedToken) {
       config.headers['X-Session-Token'] = savedToken;
-    }
-
-    // 注入用户名（兼容旧接口）
-    const savedUser = localStorage.getItem('trendradar_user');
-    if (savedUser) {
-      try {
-        const userInfo = JSON.parse(savedUser);
-        if (userInfo.username) {
-          config.headers['X-Username'] = userInfo.username;
-        }
-      } catch (e) {
-        // 解析失败则忽略
-      }
     }
     return config;
   },

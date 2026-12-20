@@ -13,6 +13,7 @@
 """
 
 import logging
+import os
 import re
 import hashlib
 import secrets
@@ -141,7 +142,7 @@ def _load_user_by_token(db: Session, token: str) -> Optional[User]:
 
 
 def require_auth(
-    token: str = Header(..., alias="X-Session-Token"),
+    token: Optional[str] = Header(None, alias="X-Session-Token"),
     db: Session = Depends(get_db),
 ) -> User:
     """依赖注入：要求已登录。
@@ -149,7 +150,9 @@ def require_auth(
     与路由共享同一个 db session（FastAPI 依赖缓存），确保路径操作中对
     current_user 的字段修改能随路由自身的 db.commit() 正确持久化。
     """
-    user = _load_user_by_token(db, token)
+    if not token or not token.strip():
+        raise HTTPException(status_code=401, detail="未登录或会话已过期")
+    user = _load_user_by_token(db, token.strip())
     if not user:
         raise HTTPException(status_code=401, detail="未登录或会话已过期")
     if not user.is_active:
@@ -835,38 +838,52 @@ async def reset_user_password(
 # ========== 初始化种子数据 ==========
 
 def init_seed_users(db: Session):
-    """初始化种子用户（首次运行时）"""
+    """初始化种子管理员（首次运行时）。
+
+    安全策略：
+    - 不再创建默认 testuser 测试账号；
+    - admin 密码仅从环境变量 INIT_ADMIN_PASSWORD 读取；未配置时随机生成高强度密码，
+      并设置 force_change_password=True 强制首次登录改密；
+    - 代码中不包含任何硬编码默认密码。
+    """
     # 检查是否已有用户
     existing = db.query(User).count()
     if existing > 0:
         logger.info(f"已有 {existing} 个用户，跳过种子初始化")
         return
 
-    # 创建默认管理员账号
+    env_password = (os.environ.get("INIT_ADMIN_PASSWORD") or "").strip()
+    generated_password = None
+    if env_password:
+        admin_password = env_password
+        force_change_password = False
+    else:
+        admin_password = generate_temp_password(20)
+        force_change_password = True
+        generated_password = admin_password
+
+    # 创建初始管理员账号
     admin = User(
         username="admin",
-        password_hash=hash_password("Admin@2026!"),
+        password_hash=hash_password(admin_password),
         nickname="系统管理员",
         email="admin@trendradar.dev",
         role="super_admin",
         is_active=True,
+        force_change_password=force_change_password,
         remark="系统初始创建的超级管理员账号",
     )
     db.add(admin)
-
-    # 创建测试普通用户
-    test_user = User(
-        username="testuser",
-        password_hash=hash_password("Test@2026!"),
-        nickname="测试用户",
-        role="user",
-        is_active=True,
-        remark="用于功能测试的普通用户",
-    )
-    db.add(test_user)
-
     db.commit()
-    logger.info("种子用户初始化完成: admin / testuser")
+
+    if generated_password:
+        logger.warning(
+            "未配置 INIT_ADMIN_PASSWORD，已为 admin 生成随机初始密码: %s "
+            "（仅本次初始化显示，请立即登录并修改密码）",
+            generated_password,
+        )
+    else:
+        logger.info("种子管理员账号初始化完成: admin（密码来自 INIT_ADMIN_PASSWORD）")
 
 
 def init_auth_tables():

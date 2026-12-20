@@ -19,6 +19,8 @@ from urllib.parse import urlparse, unquote
 import httpx
 from PIL import Image
 
+from app.core.outbound import OutboundURLBlocked, safe_request, validate_outbound_url
+
 
 class MediaServiceError(Exception):
     """媒体服务异常基类"""
@@ -139,15 +141,21 @@ class MediaService:
         """
         url = url.strip()
 
-        # 1. URL 验证
+        # 1. URL 验证（含 SSRF 校验）
         if not self._is_valid_image_url(url):
             raise InvalidURLError(f"无效的图片URL: {url}")
+        try:
+            validate_outbound_url(url)
+        except OutboundURLBlocked as e:
+            raise InvalidURLError(f"图片URL不允许访问: {e}") from e
 
         client = await self._get_client()
 
         try:
-            # 2. 下载图片数据
-            response = await client.get(
+            # 2. 下载图片数据（重定向逐跳复验，防止 SSRF）
+            response = await safe_request(
+                client,
+                "GET",
                 url,
                 follow_redirects=True,
                 timeout=self.DOWNLOAD_TIMEOUT,
@@ -291,6 +299,13 @@ class MediaService:
             "source_platform": source_platform,
             "cover_extracted": False,
         }
+
+        # SSRF 防护：先校验视频 URL 本身
+        try:
+            validate_outbound_url(url)
+        except OutboundURLBlocked as e:
+            result["error"] = f"视频URL不允许访问: {e}"
+            return result
 
         # 尝试从常见模式提取封面 URL
         cover_url = await self._try_extract_cover_url(url)
@@ -729,7 +744,9 @@ class MediaService:
         """
         client = await self._get_client()
         try:
-            resp = await client.get(
+            resp = await safe_request(
+                client,
+                "GET",
                 url,
                 follow_redirects=True,
                 timeout=self.DOWNLOAD_TIMEOUT,
